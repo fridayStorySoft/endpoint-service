@@ -2,7 +2,7 @@ package com.core.constant;
 
 /**
  * System roles ({@code roles.role_name}) the core service makes decisions on. Every role other than
- * {@link #DRIVER} is an owner account (creates orders and jobs).
+ * {@link #DRIVER}, {@link #ADMIN} and {@link #CUSTOMER} is an owner account (creates orders and jobs).
  */
 public final class AccountRole {
 
@@ -11,6 +11,10 @@ public final class AccountRole {
 
     // ผู้ดูแลระบบ — เห็นเฉพาะเมนูผู้ดูแลระบบ (admin.md) · สิทธิ์ endpoint: db/permissions-admin-data.sql
     public static final String ADMIN = "ADMIN";
+
+    // ลูกค้า — โพสงานหาคนมาส่งของ ไม่มีออเดอร์ / งาน / ทีม (docs/task/enhanment/new-menu-customers/design.md)
+    // สิทธิ์ endpoint: db/permissions-customer-data.sql · กันใน service ด้วย CustomerRoleGuard + CustomerAccess
+    public static final String CUSTOMER = "CUSTOMER";
 
     private AccountRole() {
     }

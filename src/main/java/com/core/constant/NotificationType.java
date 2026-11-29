@@ -56,6 +56,9 @@ public final class NotificationType {
     // เจ้าของ: คนส่งในทีมเข้าสู่ระบบจากเครื่องใหม่ (ข้อ 15) — กดแล้วไปหน้าทีม
     public static final String DRIVER_NEW_DEVICE = "DRIVER_NEW_DEVICE";
 
+    // ลูกค้า: โพสงานเลยวันส่งแล้วไม่มีคนรับ ระบบปิดเอง — กดแล้วไปหน้า "โพสต์ของฉัน" (new-menu-customers design §4)
+    public static final String POST_EXPIRED = "POST_EXPIRED";
+
     // ทุกคน / เจ้าของ / คนส่ง: ประกาศระบบ (ปิดปรับปรุง / กรณีพิเศษ) จากตาราง system_announcements — กดแล้วเปิดดูข้อความเต็ม
     public static final String SYSTEM_ANNOUNCEMENT = "SYSTEM_ANNOUNCEMENT";
 

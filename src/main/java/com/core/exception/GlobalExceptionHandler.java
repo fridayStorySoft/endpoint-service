@@ -3,6 +3,7 @@ package com.core.exception;
 import com.common.dto.ApiResponse;
 import com.common.exception.InvalidRequestBodyException;
 import com.common.exception.InvalidTokenException;
+import com.common.exception.NotFoundException;
 import com.common.exception.PermissionDeniedException;
 import com.common.exception.TokenExpiredException;
 import lombok.extern.slf4j.Slf4j;
@@ -47,6 +48,16 @@ public class GlobalExceptionHandler {
                 ex.getMessage()
         );
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(response);
+    }
+
+    // the record does not exist or is not the caller's (answered the same, so ids of others cannot be probed)
+    @ExceptionHandler(NotFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNotFoundException(NotFoundException ex) {
+        ApiResponse<Void> response = ApiResponse.error(
+                HttpStatus.NOT_FOUND.value(),
+                ex.getMessage()
+        );
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
     }
 
     @ExceptionHandler(InvalidRequestBodyException.class)

@@ -43,7 +43,7 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class ProfileService {
 
-    static final String PHONE_INVALID = "เบอร์โทรต้องเป็นตัวเลข 10 หลัก ขึ้นต้นด้วย 0";
+    public static final String PHONE_INVALID = "เบอร์โทรต้องเป็นตัวเลข 10 หลัก ขึ้นต้นด้วย 0";
     static final String SUBDISTRICT_NOT_FOUND = "ไม่พบตำบลที่เลือก";
     static final String SUBDISTRICT_REQUIRED = "กรุณาเลือกตำบล";
     static final String AVAILABILITY_INVALID = "สถานะรับงานไม่ถูกต้อง";
@@ -188,7 +188,7 @@ public class ProfileService {
     }
 
     /** Removes dashes and spaces; the rest must be 10 digits starting with 0. Blank = null. */
-    static String normalizePhone(String raw) {
+    public static String normalizePhone(String raw) {
         String phone = blankToNull(raw == null ? null : raw.replaceAll("[\\s-]", ""));
         if (phone != null && !phone.matches("0\\d{9}")) {
             throw new IllegalArgumentException(PHONE_INVALID);
