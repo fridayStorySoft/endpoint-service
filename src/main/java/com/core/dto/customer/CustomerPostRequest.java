@@ -22,6 +22,12 @@ public class CustomerPostRequest {
     @Size(max = 200)
     private String itemText;
 
+    @Schema(description = "SACK / FOOD / APPLIANCE / HARDWARE / DOCUMENT / APPAREL / PLANT / PARCEL", example = "SACK")
+    private String itemCategory;
+
+    @Schema(description = "True when the customer picked the category instead of using the suggestion")
+    private boolean itemCategoryManual;
+
     @Schema(description = "MOTORCYCLE / PICKUP / TRUCK / ANY (default)", example = "PICKUP")
     private String vehicleSize;
 

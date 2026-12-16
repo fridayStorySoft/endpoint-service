@@ -43,6 +43,10 @@ public class CustomerPostComment {
     @Column(name = "deleted_at")
     private LocalDateTime deletedAt;
 
+    // who hid it when not the author (an admin) — alter-add-flow-gap-fixes.sql
+    @Column(name = "deleted_by", length = 100)
+    private String deletedBy;
+
     /** null = top-level comment · set = reply to that (top-level) comment */
     @Column(name = "parent_comment_id")
     private Long parentCommentId;

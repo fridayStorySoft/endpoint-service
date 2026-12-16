@@ -56,7 +56,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class JobDriverRequestService {
 
-    static final String JOB_STARTED = "เปลี่ยนคนส่งได้เฉพาะงานที่ยังไม่เริ่ม";
+    // since 2026-12-12 a started job can change its driver too (a driver sick on the road) — only a closed job cannot
+    static final String JOB_CLOSED = "งานนี้ปิดแล้ว เปลี่ยนคนส่งไม่ได้";
+    static final String LEAVE_WHILE_DELIVERING = "ยังมีงานของทีมนี้ที่กำลังส่งอยู่ — ส่งให้เสร็จ หรือให้เจ้าของปิด / เปลี่ยนคนส่งก่อน";
     static final String REQUEST_BUSY = "มีคำขออื่นของงานนี้อยู่ ลองใหม่อีกครั้ง";
     static final String REQUEST_NOT_FOUND = "ไม่พบคำขอ";
     static final String REQUEST_CLOSED = "คำขอนี้ไม่สามารถตอบได้แล้ว";
@@ -95,8 +97,8 @@ public class JobDriverRequestService {
         if (job.isOwnerDelivers() && job.getAssignedDriverId() == null && pending.isEmpty()) {
             return;
         }
-        if (!JobStatus.NEW.equalsIgnoreCase(job.getDeliveryStatus())) {
-            throw new IllegalArgumentException(JOB_STARTED);
+        if (JobStatus.COMPLETED.equalsIgnoreCase(job.getDeliveryStatus())) {
+            throw new IllegalArgumentException(JOB_CLOSED);
         }
         LocalDateTime now = LocalDateTime.now(clock);
         pending.ifPresent(request -> cancel(request, job, ownerUsername, now));
@@ -118,7 +120,8 @@ public class JobDriverRequestService {
      *   <li>anyone else → the accepted driver is unassigned (G1), a pending request cancelled (G2), and the new
      *   driver asked.</li>
      * </ul>
-     * Only while the job is NEW (G3) and only an ACTIVE member of the owner's team.
+     * Any job not closed yet — a started job too (flow-gap fix 2026-12-12: the current driver loses it at once, the
+     * new one must accept; the owner can work it meanwhile) — and only an ACTIVE member of the owner's team.
      */
     public void requestDriver(DeliveryJob job, Integer driverUserId, String ownerUsername, int stopCount) {
         Optional<JobDriverRequest> pending = requestRepository.findPendingForUpdate(job.getJobId());
@@ -130,8 +133,8 @@ public class JobDriverRequestService {
         if (driverUserId == null && job.getAssignedDriverId() == null && pending.isEmpty() && !job.isOwnerDelivers()) {
             return;
         }
-        if (!JobStatus.NEW.equalsIgnoreCase(job.getDeliveryStatus())) {
-            throw new IllegalArgumentException(JOB_STARTED);
+        if (JobStatus.COMPLETED.equalsIgnoreCase(job.getDeliveryStatus())) {
+            throw new IllegalArgumentException(JOB_CLOSED);
         }
         User driver = driverUserId == null ? null : jobAccessService.lockActiveMember(ownerUsername, driverUserId);
         LocalDateTime now = LocalDateTime.now(clock);
@@ -291,6 +294,58 @@ public class JobDriverRequestService {
     }
 
     /**
+     * A driver leaves the owner's team, or the owner removes them (flow-gap fix 2026-12-12 — before, both were blocked
+     * while the driver had open jobs). Called before the team row ends. Every open job of this owner assigned to the
+     * driver loses its driver (the accepted request → RELEASED, history JOB_RELEASED) so the owner can pick someone else.
+     * <ul>
+     *   <li>owner removes ({@code byOwner}): started jobs too; the driver is told per job (JOB_UNASSIGNED).</li>
+     *   <li>driver leaves: refused while one of those jobs is on the road; jobs not started go back to the owner
+     *   (JOB_RELEASED "ออกจากทีม").</li>
+     * </ul>
+     * @return number of jobs that lost their driver
+     */
+    public int releaseJobsOnTeamExit(User owner, User driver, boolean byOwner, String by) {
+        List<DeliveryJob> open = deliveryJobRepository.findAssignedToDriver(driver.getUserId()).stream()
+                .filter(j -> owner.getUsername().equals(j.getCreatedBy()) && "A".equals(j.getStatus())
+                        && !JobStatus.COMPLETED.equalsIgnoreCase(j.getDeliveryStatus()))
+                .toList();
+        if (!byOwner && open.stream().anyMatch(j -> JobStatus.IN_PROGRESS.equalsIgnoreCase(j.getDeliveryStatus()))) {
+            throw new IllegalArgumentException(LEAVE_WHILE_DELIVERING);
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        String note = byOwner ? "เจ้าของนำออกจากทีม" : "ออกจากทีม";
+        int released = 0;
+        for (DeliveryJob listed : open) {
+            DeliveryJob job = deliveryJobRepository.findForUpdate(listed.getJobId()).orElse(null);
+            if (job == null || !driver.getUserId().equals(job.getAssignedDriverId())) {
+                continue;
+            }
+            requestRepository.findFirstByJobIdAndDriverUserIdAndRequestStatusOrderByRequestIdDesc(job.getJobId(),
+                    driver.getUserId(), JobDriverRequestStatus.ACCEPTED).ifPresent(accepted -> {
+                accepted.setRequestStatus(JobDriverRequestStatus.RELEASED);
+                accepted.setDeclineReason(DeclineReason.OTHER);
+                accepted.setDeclineNote(note);
+                accepted.setRespondedAt(now);
+                touch(accepted, by, now);
+                requestRepository.save(accepted);
+            });
+            job.setAssignedDriverId(null);
+            job.setUpdatedBy(by);
+            deliveryJobRepository.save(job);
+            deliveryJobEventRepository.save(DeliveryJobEvent.builder()
+                    .jobId(job.getJobId()).eventType(JobEventType.JOB_RELEASED).reason(DeclineReason.OTHER).note(note)
+                    .actorUsername(by).createdAt(now).build());
+            if (byOwner) {
+                jobAccessService.notifyUnassigned(job, driver.getUserId());
+            } else {
+                teamNotifier.jobReleased(job, owner, driver, note);
+            }
+            released++;
+        }
+        return released;
+    }
+
+    /**
      * My pending requests, newest first, from teams I am still ACTIVE in — a summary without customer data (F1).
      */
     @Transactional(readOnly = true)
@@ -325,7 +380,7 @@ public class JobDriverRequestService {
                     DeliveryJob job = jobs.get(r.getJobId());
                     // หมดเวลาแล้วแต่ตัวตั้งเวลายังไม่รัน — ไม่แสดง (รับไม่ได้แล้ว)
                     return job != null && "A".equals(job.getStatus())
-                            && JobStatus.NEW.equalsIgnoreCase(job.getDeliveryStatus())
+                            && !JobStatus.COMPLETED.equalsIgnoreCase(job.getDeliveryStatus())
                             && !jobRequestPolicy.isExpired(r, job, now);
                 })
                 .map(r -> {
@@ -358,7 +413,7 @@ public class JobDriverRequestService {
         JobDriverRequest request = requestRepository.findForUpdate(requestId)
                 .orElseThrow(() -> new IllegalArgumentException(REQUEST_NOT_FOUND));
         if (!JobDriverRequestStatus.PENDING.equals(request.getRequestStatus())
-                || !"A".equals(job.getStatus()) || !JobStatus.NEW.equalsIgnoreCase(job.getDeliveryStatus())) {
+                || !"A".equals(job.getStatus()) || JobStatus.COMPLETED.equalsIgnoreCase(job.getDeliveryStatus())) {
             throw new IllegalArgumentException(REQUEST_CLOSED);
         }
         if (jobRequestPolicy.isExpired(request, job, LocalDateTime.now(clock))) {

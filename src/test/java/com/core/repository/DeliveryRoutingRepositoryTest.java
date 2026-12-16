@@ -42,7 +42,7 @@ class DeliveryRoutingRepositoryTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    @EntityScan(basePackageClasses = Order.class)
+    @EntityScan(basePackageClasses = {Order.class, com.authen.entity.User.class})
     @EnableJpaRepositories(basePackageClasses = DeliveryRoutingRepository.class)
     static class JpaSliceConfig {
     }

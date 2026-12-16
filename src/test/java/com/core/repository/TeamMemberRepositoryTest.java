@@ -43,7 +43,7 @@ class TeamMemberRepositoryTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    @EntityScan(basePackageClasses = Order.class)
+    @EntityScan(basePackageClasses = {Order.class, com.authen.entity.User.class})
     @EnableJpaRepositories(basePackageClasses = TeamMemberRepository.class)
     static class JpaSliceConfig {
     }
@@ -65,10 +65,13 @@ class TeamMemberRepositoryTest {
                 .executeUpdate();
     }
 
-    /** The users table belongs to the authen module (not in this slice); the native queries only need these two columns. */
+    /** The native queries only need these two users columns. */
     private void users(String... idAndUsername) {
         em.getEntityManager().createNativeQuery(
                 "create table if not exists users (user_id integer primary key, username varchar(50))").executeUpdate();
+        // the slice maps User too (CustomerPostRepository joins it): these rows only need id + username
+        em.getEntityManager().createNativeQuery(
+                "alter table users alter column role_id drop not null, alter column password_hash drop not null").executeUpdate();
         for (String pair : idAndUsername) {
             String[] parts = pair.split(":");
             em.getEntityManager().createNativeQuery("insert into users (user_id, username) values (?1, ?2)")

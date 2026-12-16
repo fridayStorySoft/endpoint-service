@@ -40,7 +40,7 @@ class JobDriverRequestRepositoryTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    @EntityScan(basePackageClasses = Order.class)
+    @EntityScan(basePackageClasses = {Order.class, com.authen.entity.User.class})
     @EnableJpaRepositories(basePackageClasses = JobDriverRequestRepository.class)
     static class JpaSliceConfig {
     }

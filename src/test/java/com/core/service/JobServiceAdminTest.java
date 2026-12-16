@@ -89,7 +89,8 @@ class JobServiceAdminTest {
     void setUp() {
         jobService = new JobService(deliveryJobRepository, deliveryRoutingRepository, orderRepository,
                 subdistrictRepository, subdistrictDistanceRepository, masterDataService, googleRoutesService, CLOCK,
-                jobAccessService, jobDriverRequestService, deliveryJobEventRepository, userRepository, teamNotifier);
+                jobAccessService, jobDriverRequestService, deliveryJobEventRepository, userRepository, teamNotifier,
+                org.mockito.Mockito.mock(com.core.service.customer.CustomerPostOrderSync.class));
     }
 
     private static DeliveryJob job(String deliveryStatus) {

@@ -23,7 +23,34 @@ public class CustomerPostResponse {
     private String postStatus;
 
     private String itemText;
+    private String itemCategory;
+    private boolean itemCategoryManual;
     private String vehicleSize;
+    private String carrierName;
+    private Integer carrierUserId;
+    private String carrierPictureUrl;
+    private String carrierFrameLevel;   // ProfileFrame: BRONZE / SILVER / GOLD
+    private String carrierPhone;
+    private String carrierAddress;
+    private String carrierVehiclePlate;
+
+    @Schema(description = "Stars of the linked owner (as OWNER) — set when carrierUserId is set")
+    private com.core.dto.review.ReviewDtos.RatingSummary carrierRating;
+
+    @Schema(description = "My review of the owner for this post (null = not reviewed)")
+    private com.core.dto.review.ReviewDtos.MyReview review;
+
+    @Schema(description = "Last moment to review / edit the review — only COMPLETED posts with an owner (delivered + 14 days)")
+    private LocalDateTime reviewDeadline;
+    @Schema(description = "Day of the owner's job this post's order is on (ACCEPTED / IN_PROGRESS) — may differ from deliveryDate")
+    private LocalDate scheduledDate;
+    @Schema(description = "I reported a delivery problem that an admin has not closed yet")
+    private boolean problemReported;
+    private boolean directRequestPending;
+    @Schema(description = "Waiting offers from owners in the feed (OPEN posts)")
+    private long offerCount;
+    @Schema(description = "The customer asked to cancel while the order is on the road — waits for the owner")
+    private boolean cancelRequested;
     private CustomerAddressDto pickup;
     private CustomerAddressDto dropoff;
     private String receiverName;

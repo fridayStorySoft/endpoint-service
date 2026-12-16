@@ -41,6 +41,8 @@ public class OrderSearchService {
     private final SearchOrderRepository orderRepository;
     private final MasterDataService masterDataService;
     private final Clock clock;
+    // "จากโพสลูกค้า" tag on the order list (flow-gap fix 2026-12-12)
+    private final com.core.repository.CustomerPostRepository customerPostRepository;
 
     @Transactional(readOnly = true)
     public PageResponse<OrderResponse> searchOrders(OrderSearchRequest request) {
@@ -152,7 +154,14 @@ public class OrderSearchService {
 
         // Map orders to responses using the batch-fetched address info
         Map<String, AddressInfoDto> finalAddressInfoMap = addressInfoMap;
-        List<OrderResponse> content = orders.stream().map(order -> mapToResponse(order, finalAddressInfoMap)).toList();
+        Map<Long, Long> postIds = orders.isEmpty() ? Map.of() : customerPostRepository
+                .findPostIdsByOrderIds(orders.stream().map(Order::getOrderId).toList()).stream()
+                .collect(Collectors.toMap(row -> (Long) row[0], row -> (Long) row[1], (a, b) -> a));
+        List<OrderResponse> content = orders.stream().map(order -> {
+            OrderResponse response = mapToResponse(order, finalAddressInfoMap);
+            response.setCustomerPostId(postIds.get(order.getOrderId()));
+            return response;
+        }).toList();
 
         return PageResponse.of(orderPage, content);
     }

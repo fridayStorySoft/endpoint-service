@@ -24,6 +24,11 @@ public interface DeliveryRoutingRepository extends JpaRepository<DeliveryRouting
 
     List<DeliveryRouting> findByOrderOrderIdIn(Collection<Long> orderIds);
 
+    /** [orderId, scheduledDate] of the open (not closed, not deleted) job each order is on — "นัดส่ง" of a post. */
+    @Query("select r.order.orderId, r.deliveryJob.scheduledDate from DeliveryRouting r where r.order.orderId in :orderIds "
+            + "and r.deliveryJob.status = 'A' and upper(r.deliveryJob.deliveryStatus) <> 'COMPLETED'")
+    List<Object[]> findOpenJobDates(@Param("orderIds") Collection<Long> orderIds);
+
     /**
      * Codes of the orders of job {@code jobId} that were put on a newer active job afterwards (a later routing row) —
      * resetting {@code jobId} would pull them back from that job (admin.md US-ADM-04).

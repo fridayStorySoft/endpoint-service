@@ -40,7 +40,7 @@ class OrderRepositoryTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    @EntityScan(basePackageClasses = Order.class)
+    @EntityScan(basePackageClasses = {Order.class, com.authen.entity.User.class})
     @EnableJpaRepositories(basePackageClasses = OrderRepository.class)
     static class JpaSliceConfig {
     }

@@ -1,5 +1,9 @@
 package com.core.service.customer;
 
+import com.core.repository.DeliveryRoutingRepository;
+import com.core.repository.UserReportRepository;
+
+import com.core.constant.ProfileFrame;
 import com.authen.entity.User;
 import com.authen.repository.UserRepository;
 import com.common.exception.NotFoundException;
@@ -11,11 +15,24 @@ import com.core.dto.customer.CustomerPostRequest;
 import com.core.dto.customer.CustomerPostResponse;
 import com.core.dto.master.AddressInfoDto;
 import com.core.entity.CustomerPost;
+import com.core.entity.CustomerDeliveryRequest;
+import com.core.entity.CustomerDeliveryRequest.Status;
+import com.core.constant.OrderStatus;
+import com.core.entity.Order;
+import com.core.repository.OrderRepository;
+import com.core.service.JobService;
+import com.core.service.OrderService;
 import com.core.entity.Notification;
 import com.core.repository.CustomerPlaceRepository;
+import com.core.repository.CustomerDeliveryRequestRepository;
 import com.core.repository.CustomerPostRepository;
 import com.core.service.notification.NotificationPublisher;
 import com.core.service.profile.ProfileService;
+import com.core.service.profile.ProfileService.CarrierDetails;
+import com.core.service.review.ReviewService;
+import com.core.constant.ReviewOptions;
+import com.core.dto.review.ReviewDtos.MyReview;
+import com.core.dto.review.ReviewDtos.RatingSummary;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -29,6 +46,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -49,6 +67,7 @@ public class CustomerPostService {
 
     static final String POST_NOT_FOUND = "ไม่พบโพสนี้";
     static final String ITEM_REQUIRED = "บอกว่าจะส่งอะไร เช่น ข้าวสาร 10 กระสอบ";
+    static final String CATEGORY_INVALID = "ประเภทสินค้าไม่ถูกต้อง";
     static final String PICKUP_REQUIRED = "เลือกที่รับของก่อน";
     static final String DROPOFF_REQUIRED = "เลือกที่ส่งของก่อน";
     static final String DATE_REQUIRED = "เลือกวันส่ง";
@@ -63,6 +82,7 @@ public class CustomerPostService {
             + " โพสแล้ว — ยกเลิกโพสเดิมก่อน แล้วโพสใหม่";
     static final String CANNOT_EDIT = "โพสนี้แก้ไขไม่ได้แล้ว";
     static final String CANNOT_CANCEL = "ยกเลิกไม่ได้ — โพสนี้เปลี่ยนสถานะแล้ว";
+    static final String CANCEL_PENDING = "ส่งคำขอยกเลิกไปแล้ว — รอเจ้าของรถอนุมัติ";
     static final int MAX_BUDGET = 1_000_000;
 
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("th-TH"));
@@ -70,11 +90,21 @@ public class CustomerPostService {
     private final CustomerAccess customerAccess;
     private final CustomerAddressRules addressRules;
     private final CustomerPostRepository customerPostRepository;
+    private final CustomerDeliveryRequestRepository deliveryRequests;
     private final CustomerPostCommentService commentService;
     private final CustomerPlaceRepository customerPlaceRepository;
     private final UserRepository userRepository;
+    private final ProfileService profileService;
     private final NotificationPublisher notificationPublisher;
+    private final ReviewService reviewService;
     private final Clock clock;
+    // after a post got its owner: cancel through the order / job (customer-owner-sync/design.md §8)
+    private final OrderRepository orderRepository;
+    private final OrderService orderService;
+    private final JobService jobService;
+    // flow-gap fixes 2026-12-12: "นัดส่ง" from the job · an open delivery-problem report
+    private final DeliveryRoutingRepository deliveryRoutingRepository;
+    private final UserReportRepository reportRepository;
 
     @Transactional(readOnly = true)
     public List<CustomerPostResponse> listMine(String username) {
@@ -125,17 +155,27 @@ public class CustomerPostService {
         post.setUpdatedAt(now);
         post.setUpdatedBy(me.getUsername());
         customerPostRepository.save(post);
+        closeWaitingRequests(post, now);
         afterSave(me, request, now);
         return toResponses(List.of(post)).get(0);
     }
 
-    /** OPEN → CANCELLED. No reason is asked (design.md Q17). */
+    /**
+     * OPEN → CANCELLED. No reason is asked (design.md Q17). After a post got its owner (customer-owner-sync §8):
+     * order not on the road (NEW / PENDING / ASSIGNED) → cancelled now, the owner is told · on the road (IN_TRANSIT)
+     * → a cancel request the owner approves / rejects (post stays IN_PROGRESS, {@code cancelRequested}).
+     */
     @Transactional
     public CustomerPostResponse cancel(String username, Long postId) {
         User me = customerAccess.requireCustomer(username);
         CustomerPost post = customerPostRepository.findMineForUpdate(postId, me.getUserId())
                 .orElseThrow(() -> new NotFoundException(POST_NOT_FOUND));
-        if (!CustomerPostStatus.OPEN.equals(post.getPostStatus())) {
+        if ((CustomerPostStatus.ACCEPTED.equals(post.getPostStatus()) || CustomerPostStatus.IN_PROGRESS.equals(post.getPostStatus()))
+                && post.getOrderId() != null) {
+            cancelMatched(me, post);
+            return toResponses(List.of(post)).get(0);
+        }
+        if (!CustomerPostStatus.OPEN.equals(post.getPostStatus()) && !CustomerPostStatus.ACCEPTED.equals(post.getPostStatus())) {
             throw new IllegalArgumentException(CANNOT_CANCEL);
         }
         LocalDateTime now = LocalDateTime.now(clock);
@@ -145,6 +185,75 @@ public class CustomerPostService {
         post.setUpdatedBy(me.getUsername());
         customerPostRepository.save(post);
         return toResponses(List.of(post)).get(0);
+    }
+
+    private void cancelMatched(User me, CustomerPost post) {
+        if (post.getCancelRequestedAt() != null) {
+            throw new IllegalArgumentException(CANCEL_PENDING);
+        }
+        Order order = orderRepository.findById(post.getOrderId()).orElseThrow(() -> new IllegalArgumentException(CANNOT_CANCEL));
+        User owner = userRepository.findById(post.getAcceptedByUserId()).orElse(null);
+        String ownerUsername = owner != null ? owner.getUsername() : order.getCreatedBy();
+        LocalDateTime now = LocalDateTime.now(clock);
+        // marks the cancel as the customer's own — the status sync then closes the post as CANCELLED (not back to OPEN)
+        post.setCancelRequestedAt(now);
+        post.setUpdatedAt(now);
+        post.setUpdatedBy(me.getUsername());
+        customerPostRepository.save(post);
+        String status = order.getOrderStatus() == null ? "" : order.getOrderStatus().toUpperCase(Locale.ROOT);
+        switch (status) {
+            case OrderStatus.NEW, OrderStatus.PENDING -> {
+                orderService.cancelOrder(order.getOrderId(), ownerUsername);
+                notifyOwner(owner, NotificationType.CUSTOMER_POST_CANCELLED, "ลูกค้ายกเลิกงาน",
+                        "“" + post.getItemText() + "” · ออเดอร์ " + order.getOrderCode() + " ถูกยกเลิกแล้ว", post, null);
+            }
+            case OrderStatus.ASSIGNED, OrderStatus.IN_TRANSIT -> {
+                JobService.CustomerCancelOutcome outcome = jobService.cancelStopForCustomer(order, me.getUsername());
+                if (outcome.cancelled()) {
+                    notifyOwner(owner, NotificationType.CUSTOMER_POST_CANCELLED, "ลูกค้ายกเลิกงาน",
+                            "“" + post.getItemText() + "” · จุดส่งในงาน " + outcome.jobCode() + " ถูกยกเลิกแล้ว", post, outcome.jobId());
+                } else {
+                    notifyOwner(owner, NotificationType.STOP_CANCEL_REQUESTED, "ลูกค้าขอยกเลิก รออนุมัติ",
+                            "“" + post.getItemText() + "” · งาน " + outcome.jobCode() + " — อนุมัติหรือไม่อนุมัติในหน้างาน",
+                            post, outcome.jobId());
+                }
+            }
+            default -> throw new IllegalArgumentException(CANNOT_CANCEL);
+        }
+    }
+
+    /** Edit = new terms: the waiting direct request and every waiting offer close; owners with an offer are told. */
+    private void closeWaitingRequests(CustomerPost post, LocalDateTime now) {
+        for (CustomerDeliveryRequest pending : deliveryRequests.findAllByPost_PostIdAndStatus(post.getPostId(), Status.PENDING)) {
+            pending.setStatus(Status.CANCELLED);
+            pending.setRespondedAt(now);
+            pending.setUpdatedAt(now);
+            if (pending.getInitiatedBy() == CustomerDeliveryRequest.Initiator.CARRIER) {
+                userRepository.findById(pending.getCarrierUserId()).ifPresent(carrier -> notificationPublisher.publish(
+                        Notification.builder().recipientUsername(carrier.getUsername())
+                                .notificationType(NotificationType.POST_OFFER_CLOSED)
+                                .title("ลูกค้าแก้โพส — เสนอใหม่ได้")
+                                .message("โพส “" + post.getItemText() + "” เปลี่ยนรายละเอียด ข้อเสนอเดิมถูกปิด")
+                                .postId(post.getPostId()).targetDate(post.getDeliveryDate())
+                                .dedupeKey(NotificationType.POST_OFFER_CLOSED + ":" + pending.getRequestId())
+                                .build()));
+            }
+        }
+    }
+
+    private void notifyOwner(User owner, String type, String title, String message, CustomerPost post, Long jobId) {
+        if (owner == null) {
+            return;
+        }
+        notificationPublisher.publish(Notification.builder()
+                .recipientUsername(owner.getUsername())
+                .notificationType(type)
+                .title(title)
+                .message(message)
+                .jobId(jobId)
+                .postId(post.getPostId()).targetDate(post.getDeliveryDate())
+                .dedupeKey(type + ":post:" + post.getPostId() + ":" + LocalDateTime.now(clock))
+                .build());
     }
 
     /**
@@ -169,6 +278,7 @@ public class CustomerPostService {
             post.setClosedAt(now);
             post.setUpdatedAt(now);
             post.setUpdatedBy("system");
+            closeRequestsOfExpired(post, now);
             User owner = owners.get(post.getCustomerUserId());
             if (owner != null) {
                 notificationPublisher.publish(Notification.builder()
@@ -176,8 +286,8 @@ public class CustomerPostService {
                         .notificationType(NotificationType.POST_EXPIRED)
                         .title("โพส “" + post.getItemText() + "” ไม่มีคนรับ")
                         .message("ไม่มีเจ้าของรถรับงานทันวันส่ง " + post.getDeliveryDate().format(DAY)
-                                + " — โพสอีกครั้งได้ที่ \"โพสต์ของฉัน\"")
-                        .targetDate(post.getDeliveryDate())
+                                + " — โพสอีกครั้งได้ที่เมนู \"งานของฉัน\"")
+                        .postId(post.getPostId()).targetDate(post.getDeliveryDate())
                         .dedupeKey(NotificationType.POST_EXPIRED + ":" + post.getPostId())
                         .build());
             }
@@ -185,6 +295,28 @@ public class CustomerPostService {
         customerPostRepository.saveAll(due);
         log.info("customer posts expired: {}", due.size());
         return due.size();
+    }
+
+    /**
+     * The post expired: every waiting offer / direct request on it becomes EXPIRED (before, they stayed PENDING in the
+     * database and were only shown as expired), and each owner who offered is told.
+     */
+    private void closeRequestsOfExpired(CustomerPost post, LocalDateTime now) {
+        for (CustomerDeliveryRequest pending : deliveryRequests.findAllByPost_PostIdAndStatus(post.getPostId(), Status.PENDING)) {
+            pending.setStatus(Status.EXPIRED);
+            pending.setRespondedAt(now);
+            pending.setUpdatedAt(now);
+            userRepository.findById(pending.getCarrierUserId()).ifPresent(carrier -> notificationPublisher.publish(
+                    Notification.builder().recipientUsername(carrier.getUsername())
+                            .notificationType(NotificationType.POST_OFFER_CLOSED)
+                            .title(pending.getInitiatedBy() == CustomerDeliveryRequest.Initiator.CARRIER
+                                    ? "โพสที่คุณเสนอรับงานหมดเวลาแล้ว" : "คำขอส่งงานหมดเวลาแล้ว")
+                            .message("โพส “" + post.getItemText() + "” เลยวันส่ง " + post.getDeliveryDate().format(DAY)
+                                    + " แล้ว ลูกค้ายังไม่เลือกใคร")
+                            .postId(post.getPostId()).targetDate(post.getDeliveryDate())
+                            .dedupeKey(NotificationType.POST_OFFER_CLOSED + ":" + pending.getRequestId())
+                            .build()));
+        }
     }
 
     // ---- rules ----
@@ -195,6 +327,9 @@ public class CustomerPostService {
         if (item == null) {
             throw new IllegalArgumentException(ITEM_REQUIRED);
         }
+        String requestedCategory = CustomerAddressRules.blankToNull(request.getItemCategory());
+        String category = requestedCategory == null ? null
+                : option(requestedCategory, null, CustomerPostOptions.ITEM_CATEGORIES, CATEGORY_INVALID);
         String vehicle = option(request.getVehicleSize(), CustomerPostOptions.VEHICLE_ANY,
                 CustomerPostOptions.VEHICLE_SIZES, VEHICLE_INVALID);
         // pickup is optional ("I just want rice by tomorrow") — no subdistrict = no pickup
@@ -234,6 +369,12 @@ public class CustomerPostService {
             throw new IllegalArgumentException(BUDGET_INVALID);
         }
 
+        if (category != null) {
+            post.setItemCategory(category);
+            post.setItemCategoryManual(request.isItemCategoryManual());
+        } else if (!post.isItemCategoryManual() && !item.equals(post.getItemText())) {
+            post.setItemCategory(null);
+        }
         post.setItemText(item);
         post.setVehicleSize(vehicle);
         post.setPickupLabel(hasPickup ? CustomerAddressRules.blankToNull(p.getLabel()) : null);
@@ -286,11 +427,54 @@ public class CustomerPostService {
 
     // ---- mapping ----
 
+    private static Integer carrierIdOf(CustomerPost post) {
+        return switch (post.getPostStatus()) {
+            case CustomerPostStatus.ACCEPTED, CustomerPostStatus.IN_PROGRESS, CustomerPostStatus.COMPLETED ->
+                    post.getAcceptedByUserId();
+            default -> null;
+        };
+    }
+
     private List<CustomerPostResponse> toResponses(List<CustomerPost> posts) {
         Map<String, AddressInfoDto> areas = addressRules.areasOf(posts.stream()
                 .flatMap(p -> Stream.of(p.getPickupSubdistrictCode(), p.getDropoffSubdistrictCode())));
         Map<Long, Long> commentCounts = commentService.countByPost(posts.stream().map(CustomerPost::getPostId).toList());
+        List<Integer> carrierIds = posts.stream().map(CustomerPostService::carrierIdOf)
+                .filter(Objects::nonNull).distinct().toList();
+        Map<Integer, User> carriers = carrierIds.isEmpty() ? Map.of() : userRepository.findAllById(carrierIds).stream()
+                .filter(user -> user.getDeletedAt() == null)
+                .collect(Collectors.toMap(User::getUserId, Function.identity()));
+        Map<Integer, CarrierDetails> carrierDetails = carriers.isEmpty() ? Map.of() : profileService.carrierDetailsOf(carriers.values());
+        List<Long> openIds = posts.stream().filter(post -> CustomerPostStatus.OPEN.equals(post.getPostStatus()))
+                .map(CustomerPost::getPostId).filter(Objects::nonNull).toList();
+        Set<Long> pendingPosts = openIds.isEmpty() ? Set.of()
+                : Set.copyOf(deliveryRequests.findPostIdsByStatus(openIds, Status.PENDING, CustomerDeliveryRequest.Initiator.CUSTOMER));
+        Map<Long, Long> offerCounts = openIds.isEmpty() ? Map.of() : deliveryRequests.countPendingOffers(openIds).stream()
+                .collect(Collectors.toMap(row -> (Long) row[0], row -> (Long) row[1]));
+        Map<Integer, RatingSummary> carrierRatings = carriers.isEmpty() ? Map.of()
+                : reviewService.summaries(carriers.keySet(), ReviewOptions.ROLE_OWNER);
+        List<Long> reviewable = posts.stream().filter(post -> CustomerReviewService.reviewDeadline(post) != null)
+                .map(CustomerPost::getPostId).filter(Objects::nonNull).toList();
+        Map<Long, MyReview> myReviews = reviewable.isEmpty() ? Map.of() : reviewService.mine(ReviewOptions.SUBJECT_CUSTOMER_POST,
+                reviewable, posts.get(0).getCustomerUserId());
+        List<Long> liveOrderIds = posts.stream()
+                .filter(post -> CustomerPostStatus.ACCEPTED.equals(post.getPostStatus())
+                        || CustomerPostStatus.IN_PROGRESS.equals(post.getPostStatus()))
+                .map(CustomerPost::getOrderId).filter(Objects::nonNull).toList();
+        Map<Long, LocalDate> jobDates = new java.util.HashMap<>();
+        if (!liveOrderIds.isEmpty()) {
+            for (Object[] row : deliveryRoutingRepository.findOpenJobDates(liveOrderIds)) {
+                if (row[1] != null) {
+                    jobDates.put((Long) row[0], ((LocalDateTime) row[1]).toLocalDate());
+                }
+            }
+        }
+        Set<Long> reported = reviewable.isEmpty() ? Set.of() : Set.copyOf(reportRepository.findOpenTargets(
+                com.core.constant.ReportOptions.TYPE_DELIVERY, posts.get(0).getCustomerUserId(), reviewable));
         return posts.stream().map(p -> {
+            Integer carrierId = carrierIdOf(p);
+            User carrier = carrierId == null ? null : carriers.get(carrierId);
+            CarrierDetails details = carrierId == null ? null : carrierDetails.get(carrierId);
             CustomerAddressDto pickup = p.getPickupSubdistrictCode() == null ? null : CustomerAddressDto.builder()
                     .label(p.getPickupLabel()).addressLine(p.getPickupAddressLine())
                     .subdistrictCode(p.getPickupSubdistrictCode()).districtCode(p.getPickupDistrictCode())
@@ -305,9 +489,26 @@ public class CustomerPostService {
             CustomerAddressRules.fillNames(dropoff, areas);
             return CustomerPostResponse.builder()
                     .postId(p.getPostId())
+                    .scheduledDate(p.getOrderId() == null ? null : jobDates.get(p.getOrderId()))
+                    .problemReported(reported.contains(p.getPostId()))
                     .postStatus(p.getPostStatus())
                     .itemText(p.getItemText())
+                    .itemCategory(p.getItemCategory())
+                    .itemCategoryManual(p.isItemCategoryManual())
                     .vehicleSize(p.getVehicleSize())
+                    .carrierName(carrier == null ? null : CustomerPostCommentService.displayName(carrier))
+                    .carrierUserId(carrier == null ? null : carrier.getUserId())
+                    .carrierPictureUrl(carrier == null ? null : carrier.getPictureUrl())
+                    .carrierFrameLevel(carrier == null ? null : ProfileFrame.of(carrier.getFinishedJobCount()))
+                    .carrierPhone(carrier == null ? null : carrier.getPhone())
+                    .carrierAddress(details == null ? null : details.addressText())
+                    .carrierVehiclePlate(details == null ? null : details.vehiclePlate())
+                    .carrierRating(carrier == null ? null : carrierRatings.get(carrier.getUserId()))
+                    .review(p.getPostId() == null ? null : myReviews.get(p.getPostId()))
+                    .reviewDeadline(carrier == null ? null : CustomerReviewService.reviewDeadline(p))
+                    .directRequestPending(p.getPostId() != null && pendingPosts.contains(p.getPostId()))
+                    .offerCount(p.getPostId() == null ? 0 : offerCounts.getOrDefault(p.getPostId(), 0L))
+                    .cancelRequested(p.getCancelRequestedAt() != null)
                     .pickup(pickup)
                     .dropoff(dropoff)
                     .receiverName(p.getReceiverName())

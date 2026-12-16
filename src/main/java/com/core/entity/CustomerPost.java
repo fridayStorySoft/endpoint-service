@@ -39,6 +39,12 @@ public class CustomerPost {
     @Column(name = "item_text", nullable = false, length = 200)
     private String itemText;
 
+    @Column(name = "item_category", length = 20)
+    private String itemCategory;
+
+    @Column(name = "item_category_manual", nullable = false)
+    private boolean itemCategoryManual;
+
     @Column(name = "vehicle_size", nullable = false, length = 20)
     private String vehicleSize;
 
@@ -114,6 +120,10 @@ public class CustomerPost {
 
     @Column(name = "order_id")
     private Long orderId;
+
+    /** The customer asked to cancel while the order is on the road (waits for the owner's approval). */
+    @Column(name = "cancel_requested_at")
+    private LocalDateTime cancelRequestedAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;

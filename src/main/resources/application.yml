@@ -145,7 +145,7 @@ line:
     channel-access-token: ${LINE_MESSAGING_TOKEN:}   # long-lived token — env only, never commit
     add-friend-url: ${LINE_ADD_FRIEND_URL:}          # https://line.me/R/ti/p/@xxxx
     webapp-base-url: ${WEBAPP_BASE_URL:}             # link on the card's "เปิดดู" button
-    types: JOB_REQUESTED,JOB_REQUEST_ACCEPTED,JOB_REQUEST_DECLINED,TEAM_INVITED,JOB_DUE_TOMORROW,ORDER_DUE_SOON,STOP_CANCEL_REQUESTED,JOB_REQUEST_EXPIRED,JOB_RELEASED,JOB_NOT_STARTED
+    types: JOB_REQUESTED,JOB_REQUEST_ACCEPTED,JOB_REQUEST_DECLINED,TEAM_INVITED,JOB_DUE_TOMORROW,ORDER_DUE_SOON,STOP_CANCEL_REQUESTED,JOB_REQUEST_EXPIRED,JOB_RELEASED,JOB_NOT_STARTED,CUSTOMER_DELIVERY_REQUESTED,CUSTOMER_DELIVERY_RESPONDED,POST_OFFER_RECEIVED,POST_OFFER_ACCEPTED,POST_DELIVERED,POST_RELEASED,POST_FAILED,CUSTOMER_POST_CANCELLED
     quiet-from: "21:00"                              # created during quiet hours = sent at quiet-to
     quiet-to: "07:00"
     max-attempts: 3
@@ -175,9 +175,18 @@ scheduler:
   # คำขอรับงานที่คนส่งไม่ตอบ → EXPIRED + แจ้งเจ้าของ (กฎเวลาอยู่ที่ job-request ด้านล่าง)
   job-request-expiry:
     cron: "0 */10 * * * *"
+  # คำขอส่งตรงของลูกค้าที่เจ้าของรถไม่ตอบใน 24 ชม. / ถึง 08:00 วันส่ง → EXPIRED โพสขึ้นฟีด (customer-owner-sync §9)
+  customer-request-expiry:
+    cron: "0 */10 * * * *"
   # งานที่นัดวันนี้ มีคนส่งแล้ว แต่เลย job-request.late-start-hour ยังไม่เริ่ม → แจ้งเจ้าของ + คนส่ง (ครั้งเดียวต่องานต่อวัน)
   job-late-start:
     cron: "0 15 * * * *"
+  # ลูกค้า: "อย่าลืมให้คะแนนเจ้าของรถ" ครั้งเดียวต่อโพสที่ส่งแล้วแต่ยังไม่รีวิว (ขณะยังเหลือเวลารีวิว ≥ 2 วัน)
+  review-reminder:
+    cron: "0 0 10 * * *"
+  # คนส่งที่ตั้ง "ไม่ว่าง" ไว้ก่อนวันนี้ → กลับเป็น "เปิดรับงาน" ("ปิดรับงาน" ไม่เปลี่ยน)
+  availability-reset:
+    cron: "0 0 5 * * *"
   # ส่งแจ้งเตือนที่รอส่ง LINE (notifications.line_status = PENDING) — ไม่ทำอะไรเมื่อ line.messaging.enabled=false
   line-delivery:
     cron: "0 * * * * *"

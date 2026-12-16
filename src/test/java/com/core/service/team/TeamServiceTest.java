@@ -83,13 +83,15 @@ class TeamServiceTest {
     private ProfileService profileService;
     @Mock
     private JobDriverRequestRepository jobDriverRequestRepository;
+    @Mock
+    private JobDriverRequestService jobDriverRequestService;
 
     private TeamService teamService;
 
     @BeforeEach
     void setUp() {
         teamService = new TeamService(teamMemberRepository, userSettingRepository, deliveryJobRepository,
-                userRepository, teamNotifier, profileService, jobDriverRequestRepository, CLOCK);
+                userRepository, teamNotifier, profileService, jobDriverRequestRepository, CLOCK, jobDriverRequestService);
     }
 
     private static User user(int id, String username, String roleName, boolean active) {
@@ -291,22 +293,24 @@ class TeamServiceTest {
         loggedIn(OWNER);
         TeamMember invited = row(12L, OWNER, DRIVER2, TeamMemberStatus.INVITED);
         when(teamMemberRepository.findForUpdate(12L)).thenReturn(Optional.of(invited));
+        when(userRepository.findById(4)).thenReturn(Optional.of(DRIVER2));
         //WHEN
         teamService.removeMember("admin", 12L);
         //THEN
         assertThat(invited.getMemberStatus()).isEqualTo(TeamMemberStatus.CANCELLED);
         assertThat(invited.getEndedAt()).isEqualTo(NOW);
-        verifyNoInteractions(teamNotifier);
-        verify(deliveryJobRepository, never()).countOpenAssigned(anyString(), anyInt());
+        // the driver's unread invitation is taken back; no other message
+        verify(teamNotifier).invitationWithdrawn(invited, DRIVER2);
+        verify(teamNotifier, never()).removed(any(), any(), any());
+        verifyNoInteractions(jobDriverRequestService);
     }
 
     @Test
-    void should_removeMember_when_activeWithoutOpenJobs() {
+    void should_releaseOpenJobsAndRemoveMember_when_ownerRemovesActiveMember() {
         //GIVEN
         loggedIn(OWNER);
         TeamMember active = row(12L, OWNER, DRIVER1, TeamMemberStatus.ACTIVE);
         when(teamMemberRepository.findForUpdate(12L)).thenReturn(Optional.of(active));
-        when(deliveryJobRepository.countOpenAssigned("admin", 3)).thenReturn(0L);
         when(userRepository.findById(3)).thenReturn(Optional.of(DRIVER1));
         //WHEN
         teamService.removeMember("admin", 12L);
@@ -315,22 +319,10 @@ class TeamServiceTest {
         assertThat(active.getEndedAt()).isEqualTo(NOW);
         assertThat(active.getUpdatedBy()).isEqualTo("admin");
         verify(teamNotifier).removed(active, OWNER, DRIVER1);
+        // open jobs no longer block: they lose the driver, started ones too (flow-gap fix 2026-12-12)
+        verify(jobDriverRequestService).releaseJobsOnTeamExit(OWNER, DRIVER1, true, "admin");
         // a waiting job request does not block the removal but goes with it (assignConfirm G5)
         verify(jobDriverRequestRepository).cancelPendingOfPair(1, 3, NOW, "admin");
-    }
-
-    @Test
-    void should_blockRemoval_when_memberHasOpenJobs() {
-        //GIVEN
-        loggedIn(OWNER);
-        TeamMember active = row(12L, OWNER, DRIVER1, TeamMemberStatus.ACTIVE);
-        when(teamMemberRepository.findForUpdate(12L)).thenReturn(Optional.of(active));
-        when(deliveryJobRepository.countOpenAssigned("admin", 3)).thenReturn(2L);
-        //WHEN / THEN
-        assertThatThrownBy(() -> teamService.removeMember("admin", 12L))
-                .isInstanceOf(IllegalArgumentException.class).hasMessage(TeamService.MEMBER_HAS_OPEN_JOBS);
-        assertThat(active.getMemberStatus()).isEqualTo(TeamMemberStatus.ACTIVE);
-        verifyNoInteractions(teamNotifier);
     }
 
     @Test
@@ -359,13 +351,12 @@ class TeamServiceTest {
     // ---- leave (driver) ----
 
     @Test
-    void should_leaveTeam_when_activeWithoutOpenJobs() {
+    void should_releaseNotStartedJobsAndLeave_when_driverLeaves() {
         //GIVEN
         loggedIn(DRIVER1);
         TeamMember active = row(12L, OWNER, DRIVER1, TeamMemberStatus.ACTIVE);
         when(teamMemberRepository.findForUpdate(12L)).thenReturn(Optional.of(active));
         when(userRepository.findById(1)).thenReturn(Optional.of(OWNER));
-        when(deliveryJobRepository.countOpenAssigned("admin", 3)).thenReturn(0L);
         //WHEN
         teamService.leaveTeam("driver1", 12L);
         //THEN
@@ -373,20 +364,22 @@ class TeamServiceTest {
         assertThat(active.getEndedAt()).isEqualTo(NOW);
         assertThat(active.getUpdatedBy()).isEqualTo("driver1");
         verify(teamNotifier).left(active, OWNER, DRIVER1);
+        verify(jobDriverRequestService).releaseJobsOnTeamExit(OWNER, DRIVER1, false, "driver1");
         verify(jobDriverRequestRepository).cancelPendingOfPair(1, 3, NOW, "driver1");
     }
 
     @Test
-    void should_blockLeaving_when_openJobsInThatTeam() {
+    void should_blockLeaving_when_aJobOfThatTeamIsOnTheRoad() {
         //GIVEN
         loggedIn(DRIVER1);
         TeamMember active = row(12L, OWNER, DRIVER1, TeamMemberStatus.ACTIVE);
         when(teamMemberRepository.findForUpdate(12L)).thenReturn(Optional.of(active));
         when(userRepository.findById(1)).thenReturn(Optional.of(OWNER));
-        when(deliveryJobRepository.countOpenAssigned("admin", 3)).thenReturn(1L);
+        when(jobDriverRequestService.releaseJobsOnTeamExit(OWNER, DRIVER1, false, "driver1"))
+                .thenThrow(new IllegalArgumentException("on the road"));
         //WHEN / THEN
         assertThatThrownBy(() -> teamService.leaveTeam("driver1", 12L))
-                .isInstanceOf(IllegalArgumentException.class).hasMessage(TeamService.TEAM_HAS_OPEN_JOBS);
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("on the road");
         assertThat(active.getMemberStatus()).isEqualTo(TeamMemberStatus.ACTIVE);
     }
 

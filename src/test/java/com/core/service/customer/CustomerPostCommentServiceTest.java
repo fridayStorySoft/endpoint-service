@@ -52,6 +52,8 @@ class CustomerPostCommentServiceTest {
     private CustomerPostCommentRepository commentRepository;
     @Mock
     private UserRepository userRepository;
+    @Mock
+    private PostCommentNotifier notifier;
 
     private CustomerPostCommentService service;
     private User customer;
@@ -61,7 +63,7 @@ class CustomerPostCommentServiceTest {
     void setUp() {
         Clock clock = Clock.fixed(NOW.atZone(ZONE).toInstant(), ZONE);
         service = new CustomerPostCommentService(customerAccess, customerPostRepository, commentRepository,
-                userRepository, clock);
+                userRepository, notifier, clock);
         customer = user(1, "customer1", "มาลัย", "CUSTOMER");
         owner = user(2, "pimchanok", "พิมพ์ชนก", "USER_VIP_0");
         lenient().when(customerAccess.requireCustomer("customer1")).thenReturn(customer);

@@ -32,6 +32,9 @@ public class NotificationResponse {
     @Schema(description = "Related job, if any", example = "123")
     private Long jobId;
 
+    @Schema(description = "Related customer post, if any — the bell opens it", example = "17")
+    private Long postId;
+
     @Schema(description = "Date the notification is about, if any", example = "2026-10-22")
     private LocalDate targetDate;
 

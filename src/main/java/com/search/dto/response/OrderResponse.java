@@ -71,6 +71,9 @@ public class OrderResponse {
     @Schema(description = "Appointment date agreed with the customer; null = no appointment", example = "2026-11-12")
     private LocalDate appointmentDate;
 
+    @Schema(description = "The customer post this order was made from (channel โพสในแอป), else null")
+    private Long customerPostId;
+
     @Schema(description = "Record creation timestamp", example = "2024-01-15T10:30:00")
     private LocalDateTime createdAt;
 

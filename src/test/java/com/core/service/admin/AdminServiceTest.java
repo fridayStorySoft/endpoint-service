@@ -72,6 +72,10 @@ class AdminServiceTest {
     private JobService jobService;
     @Mock
     private PasswordEncoder passwordEncoder;
+    @Mock
+    private AdminAuditService audit;
+    @Mock
+    private com.core.service.customer.AccountClosureService accountClosure;
 
     private AdminService adminService;
 
@@ -79,7 +83,7 @@ class AdminServiceTest {
     void setUp() {
         adminService = new AdminService(userRepository, userSessionRepository, teamMemberRepository,
                 jobDriverRequestRepository, deliveryJobRepository, deliveryRoutingRepository, orderRepository,
-                orderService, jobService, passwordEncoder, CLOCK);
+                orderService, jobService, passwordEncoder, CLOCK, audit, accountClosure);
     }
 
     private static User user(int id, String username, String role, boolean active) {

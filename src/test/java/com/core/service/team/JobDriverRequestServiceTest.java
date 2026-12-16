@@ -161,9 +161,9 @@ class JobDriverRequestServiceTest {
     }
 
     @Test
-    void should_throw_when_ownerChoosesSelfDeliveryAfterJobStarted() {
-        //GIVEN
-        DeliveryJob job = job("IN_PROGRESS", 3);
+    void should_throw_when_ownerChoosesSelfDeliveryAfterJobClosed() {
+        //GIVEN — a started job may switch to "ฉันส่งเอง" (flow-gap fix 2026-12-12); a closed one may not
+        DeliveryJob job = job("COMPLETED", 3);
         when(requestRepository.findPendingForUpdate(10L)).thenReturn(Optional.empty());
         //WHEN / THEN
         assertThatThrownBy(() -> service.deliverMyself(job, "admin")).isInstanceOf(IllegalArgumentException.class);
@@ -306,13 +306,28 @@ class JobDriverRequestServiceTest {
     }
 
     @Test
-    void should_refuse_when_jobHasStarted() {
-        //GIVEN — G3
+    void should_unassignDriverOnTheRoadAndAskNewOne_when_jobHasStarted() {
+        //GIVEN — flow-gap fix 2026-12-12: a started job can change its driver (e.g. the driver got sick)
         DeliveryJob job = job("IN_PROGRESS", 3);
+        when(requestRepository.findPendingForUpdate(10L)).thenReturn(Optional.empty());
+        when(jobAccessService.lockActiveMember("admin", 4)).thenReturn(DRIVER2);
+        when(requestRepository.insertPending(10L, 1, 4, NOW, "admin")).thenReturn(1);
+        //WHEN
+        service.requestDriver(job, 4, "admin", 1);
+        //THEN
+        assertThat(job.getAssignedDriverId()).isNull();
+        verify(jobAccessService).notifyUnassigned(job, 3);
+        verify(teamNotifier).jobRequested(job, OWNER, DRIVER2, 1);
+    }
+
+    @Test
+    void should_refuse_when_jobIsClosed() {
+        //GIVEN
+        DeliveryJob job = job("COMPLETED", 3);
         when(requestRepository.findPendingForUpdate(10L)).thenReturn(Optional.empty());
         //WHEN / THEN
         assertThatThrownBy(() -> service.requestDriver(job, 4, "admin", 1))
-                .isInstanceOf(IllegalArgumentException.class).hasMessage(JobDriverRequestService.JOB_STARTED);
+                .isInstanceOf(IllegalArgumentException.class).hasMessage(JobDriverRequestService.JOB_CLOSED);
         assertThat(job.getAssignedDriverId()).isEqualTo(3);
         verifyNoInteractions(teamNotifier);
     }
@@ -399,9 +414,9 @@ class JobDriverRequestServiceTest {
     }
 
     @Test
-    void should_refuse_when_jobAlreadyStarted() {
-        //GIVEN
-        DeliveryJob job = job("IN_PROGRESS", null);
+    void should_refuse_when_jobAlreadyClosed() {
+        //GIVEN — a started job can be taken over (flow-gap fix 2026-12-12); a closed one cannot
+        DeliveryJob job = job("COMPLETED", null);
         givenRequestOfDriver1(job, request(5L, 3, JobDriverRequestStatus.PENDING));
         //WHEN / THEN
         assertThatThrownBy(() -> service.accept("driver1", 5L))
@@ -607,9 +622,9 @@ class JobDriverRequestServiceTest {
     }
 
     @Test
-    void should_hideRequest_when_jobAlreadyStarted() {
+    void should_hideRequest_when_jobAlreadyClosed() {
         //GIVEN
-        DeliveryJob started = job("IN_PROGRESS", null);
+        DeliveryJob started = job("COMPLETED", null);
         when(requestRepository.findByDriverUserIdAndRequestStatusOrderByRequestedAtDesc(3, "PENDING"))
                 .thenReturn(List.of(request(5L, 3, JobDriverRequestStatus.PENDING)));
         when(teamMemberRepository.findByOwnerUserIdInAndMemberUserIdInAndMemberStatusIn(any(), any(), any()))
@@ -832,5 +847,55 @@ class JobDriverRequestServiceTest {
         assertThatThrownBy(() -> service.release("driver1", 10L, new DeclineRequest("TOO_FAR", "ไกล")))
                 .isInstanceOf(IllegalArgumentException.class).hasMessage(JobDriverRequestService.NOTE_ONLY_OTHER);
         verify(deliveryJobRepository, never()).findForUpdate(anyLong());
+    }
+
+    // ---- releaseJobsOnTeamExit (driver leaves / owner removes a member) ----
+
+    @Test
+    void should_unassignOpenJobsAndTellDriver_when_ownerRemovesMemberOnTheRoad() {
+        //GIVEN — job 10 started (driver1 on the road), job 11 closed already, job 12 of another owner
+        DeliveryJob started = job("IN_PROGRESS", 3);
+        DeliveryJob closed = DeliveryJob.builder().jobId(11L).status("A").deliveryStatus("COMPLETED").createdBy("admin").assignedDriverId(3).build();
+        DeliveryJob otherOwner = DeliveryJob.builder().jobId(12L).status("A").deliveryStatus("NEW").createdBy("owner2").assignedDriverId(3).build();
+        when(deliveryJobRepository.findAssignedToDriver(3)).thenReturn(List.of(started, closed, otherOwner));
+        when(deliveryJobRepository.findForUpdate(10L)).thenReturn(Optional.of(started));
+        JobDriverRequest accepted = request(7L, 3, JobDriverRequestStatus.ACCEPTED);
+        when(requestRepository.findFirstByJobIdAndDriverUserIdAndRequestStatusOrderByRequestIdDesc(10L, 3,
+                JobDriverRequestStatus.ACCEPTED)).thenReturn(Optional.of(accepted));
+        //WHEN
+        int released = service.releaseJobsOnTeamExit(OWNER, DRIVER1, true, "admin");
+        //THEN
+        assertThat(released).isEqualTo(1);
+        assertThat(started.getAssignedDriverId()).isNull();
+        assertThat(accepted.getRequestStatus()).isEqualTo(JobDriverRequestStatus.RELEASED);
+        verify(jobAccessService).notifyUnassigned(started, 3);
+        verify(deliveryJobRepository, never()).findForUpdate(11L);
+        verify(deliveryJobRepository, never()).findForUpdate(12L);
+    }
+
+    @Test
+    void should_refuseToLeave_when_driverIsOnTheRoadForThatOwner() {
+        //GIVEN
+        when(deliveryJobRepository.findAssignedToDriver(3)).thenReturn(List.of(job("IN_PROGRESS", 3)));
+        //WHEN / THEN
+        assertThatThrownBy(() -> service.releaseJobsOnTeamExit(OWNER, DRIVER1, false, "driver1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(JobDriverRequestService.LEAVE_WHILE_DELIVERING);
+        verify(deliveryJobRepository, never()).save(any());
+    }
+
+    @Test
+    void should_releaseNewJobsAndTellOwner_when_driverLeavesBeforeStarting() {
+        //GIVEN
+        DeliveryJob waiting = job("NEW", 3);
+        when(deliveryJobRepository.findAssignedToDriver(3)).thenReturn(List.of(waiting));
+        when(deliveryJobRepository.findForUpdate(10L)).thenReturn(Optional.of(waiting));
+        //WHEN
+        int released = service.releaseJobsOnTeamExit(OWNER, DRIVER1, false, "driver1");
+        //THEN
+        assertThat(released).isEqualTo(1);
+        assertThat(waiting.getAssignedDriverId()).isNull();
+        verify(teamNotifier).jobReleased(eq(waiting), eq(OWNER), eq(DRIVER1), anyString());
+        verify(jobAccessService, never()).notifyUnassigned(any(), any());
     }
 }

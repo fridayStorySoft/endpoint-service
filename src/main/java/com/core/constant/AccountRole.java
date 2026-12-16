@@ -16,6 +16,10 @@ public final class AccountRole {
     // สิทธิ์ endpoint: db/permissions-customer-data.sql · กันใน service ด้วย CustomerRoleGuard + CustomerAccess
     public static final String CUSTOMER = "CUSTOMER";
 
+    public static boolean isOwner(String role) {
+        return role != null && !DRIVER.equals(role) && !ADMIN.equals(role) && !CUSTOMER.equals(role);
+    }
+
     private AccountRole() {
     }
 }

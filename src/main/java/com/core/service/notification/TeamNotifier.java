@@ -29,9 +29,16 @@ public class TeamNotifier {
 
     private final NotificationPublisher notificationPublisher;
     private final Clock clock;
+    private final com.core.repository.NotificationRepository notificationRepository;
 
     public void invited(TeamMember row, User owner, User driver) {
         team(driver, NotificationType.TEAM_INVITED, row, "คำเชิญเข้าทีม", name(owner) + " เชิญคุณเข้าทีม");
+    }
+
+    /** The owner withdrew the invitation: the driver's unread TEAM_INVITED is taken back (read ones stay as history). */
+    public void invitationWithdrawn(TeamMember row, User driver) {
+        notificationRepository.deleteUnreadByDedupeKey(driver.getUsername(),
+                NotificationType.TEAM_INVITED + ":" + row.getTeamMemberId());
     }
 
     public void answered(TeamMember row, User owner, User driver, boolean accepted) {

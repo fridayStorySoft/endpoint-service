@@ -6,6 +6,30 @@ package com.core.constant;
  */
 public final class NotificationType {
 
+    public static final String CUSTOMER_DELIVERY_REQUESTED = "CUSTOMER_DELIVERY_REQUESTED";
+    public static final String CUSTOMER_DELIVERY_RESPONDED = "CUSTOMER_DELIVERY_RESPONDED";
+
+    // ฟีดโพส + ข้อเสนอ + ผูกโพสกับออเดอร์ (customer-owner-sync/design.md §11)
+    // ลูกค้า: คำขอส่งตรงไม่มีคนตอบภายในเวลา — โพสขึ้นฟีดแล้ว
+    public static final String CUSTOMER_DELIVERY_EXPIRED = "CUSTOMER_DELIVERY_EXPIRED";
+    // เจ้าของรถ: ลูกค้าถอนคำขอส่งตรง
+    public static final String CUSTOMER_DELIVERY_WITHDRAWN = "CUSTOMER_DELIVERY_WITHDRAWN";
+    // ลูกค้า: มีเจ้าของรถเสนอรับงาน (รวม 1 รายการต่อโพสต่อวัน)
+    public static final String POST_OFFER_RECEIVED = "POST_OFFER_RECEIVED";
+    // เจ้าของรถ: ลูกค้าเลือกข้อเสนอของคุณ (สร้างออเดอร์แล้ว) / ไม่เลือก / เลือกคนอื่น / แก้โพส
+    public static final String POST_OFFER_ACCEPTED = "POST_OFFER_ACCEPTED";
+    public static final String POST_OFFER_DECLINED = "POST_OFFER_DECLINED";
+    public static final String POST_OFFER_CLOSED = "POST_OFFER_CLOSED";
+    // ลูกค้า: สถานะออเดอร์ของโพสเปลี่ยน
+    public static final String POST_IN_PROGRESS = "POST_IN_PROGRESS";
+    public static final String POST_DELIVERED = "POST_DELIVERED";
+    public static final String POST_RESCHEDULED = "POST_RESCHEDULED";
+    public static final String POST_RELEASED = "POST_RELEASED";
+    public static final String POST_FAILED = "POST_FAILED";
+    public static final String POST_CANCEL_REJECTED = "POST_CANCEL_REJECTED";
+    // เจ้าของรถ: ลูกค้ายกเลิกโพสที่ได้งานไปแล้ว (ก่อนออกรถ)
+    public static final String CUSTOMER_POST_CANCELLED = "CUSTOMER_POST_CANCELLED";
+
     // งาน (job) ที่นัดส่งพรุ่งนี้ และยังไม่ออกรถ
     public static final String JOB_DUE_TOMORROW = "JOB_DUE_TOMORROW";
 
@@ -61,6 +85,26 @@ public final class NotificationType {
 
     // ทุกคน / เจ้าของ / คนส่ง: ประกาศระบบ (ปิดปรับปรุง / กรณีพิเศษ) จากตาราง system_announcements — กดแล้วเปิดดูข้อความเต็ม
     public static final String SYSTEM_ANNOUNCEMENT = "SYSTEM_ANNOUNCEMENT";
+
+    // ---- flow-gap fixes (2026-12-12) ----
+    // ลูกค้า / เจ้าของรถ: มีคอมเมนต์ใหม่ในโพส (เก็บ 1 รายการที่ยังไม่อ่านต่อโพส) — กดแล้วเปิดโพส
+    public static final String POST_COMMENT = "POST_COMMENT";
+    // ลูกค้า: เจ้าของรถจัดออเดอร์ของโพสเข้างาน / เปลี่ยนวันงาน → นัดส่งวันที่ใหม่ — กดแล้วเปิดโพส
+    public static final String POST_SCHEDULED = "POST_SCHEDULED";
+    // ลูกค้า: อย่าลืมให้คะแนนเจ้าของรถ (วันถัดจากวันที่ส่งเสร็จ) — กดแล้วเปิดโพส
+    public static final String REVIEW_REMINDER = "REVIEW_REMINDER";
+    // ทุกบทบาท: ได้รับรีวิวใหม่ — กดแล้วไปโปรไฟล์ (รีวิวของฉัน)
+    public static final String REVIEW_RECEIVED = "REVIEW_RECEIVED";
+    // ลูกค้า: เจ้าของรถที่รับงาน / ที่ส่งคำขอไป ไม่พร้อมแล้ว (บัญชีถูกปิด / ลบ) — กดแล้วเปิดโพส
+    public static final String CARRIER_UNAVAILABLE = "CARRIER_UNAVAILABLE";
+    // ผู้ดูแลระบบ: มีรายงานปัญหาใหม่ — กดแล้วไปเมนูรายงาน
+    public static final String REPORT_CREATED = "REPORT_CREATED";
+    // ผู้รายงาน: ผู้ดูแลระบบปิดเรื่องที่รายงานแล้ว (+ หมายเหตุ)
+    public static final String REPORT_CLOSED = "REPORT_CLOSED";
+    // เจ้าของรถ: ลูกค้าแจ้งว่ายังไม่ได้รับของ / มีปัญหากับงานที่ส่งแล้ว — กดแล้วไปรายการออเดอร์
+    public static final String DELIVERY_DISPUTED = "DELIVERY_DISPUTED";
+    // ลูกค้า: ผู้ดูแลระบบปิดโพสที่ถูกรายงาน
+    public static final String POST_CLOSED_BY_ADMIN = "POST_CLOSED_BY_ADMIN";
 
     private NotificationType() {
     }

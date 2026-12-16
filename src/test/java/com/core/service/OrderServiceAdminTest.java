@@ -68,7 +68,9 @@ class OrderServiceAdminTest {
     @BeforeEach
     void setUp() {
         orderService = new OrderService(orderRepository, customerRepository, orderAddressRepository,
-                deliveryRoutingRepository, masterDataService, CLOCK, areaSelectionGuard, mock(OrderGeoLocator.class));
+                deliveryRoutingRepository, masterDataService, CLOCK, areaSelectionGuard, mock(OrderGeoLocator.class),
+                mock(com.core.service.customer.CustomerPostOrderSync.class), mock(com.core.repository.CustomerPostRepository.class),
+                mock(com.master.repository.ConfigurationRepository.class));
     }
 
     private Order givenOrder(String orderStatus, DeliveryJob... jobs) {

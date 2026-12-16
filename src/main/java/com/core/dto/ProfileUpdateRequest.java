@@ -24,6 +24,10 @@ public class ProfileUpdateRequest {
     @Size(max = 20)
     private String phone;
 
+    @Schema(description = "Owner vehicle plate; omitted preserves the value and blank clears it", example = "กข 1234 สกลนคร")
+    @Size(max = 40)
+    private String vehiclePlate;
+
     @Schema(description = "House number / street — needs a subdistrict", example = "45 ถ.สุขเกษม")
     @Size(max = 255)
     private String addressLine;

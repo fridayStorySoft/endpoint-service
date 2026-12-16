@@ -1,5 +1,6 @@
 package com.core.repository;
 
+import com.core.dto.customer.CustomerPostCommentActivity;
 import com.core.entity.CustomerPostComment;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -23,4 +24,13 @@ public interface CustomerPostCommentRepository extends JpaRepository<CustomerPos
     @Query("select c.postId, count(c) from CustomerPostComment c where c.postId in :postIds and c.deletedAt is null "
             + "group by c.postId")
     List<Object[]> countByPostIds(@Param("postIds") Collection<Long> postIds);
+
+    @Query("""
+            select new com.core.dto.customer.CustomerPostCommentActivity(p.postId, p.postStatus, max(c.commentId))
+            from CustomerPostComment c join CustomerPost p on p.postId = c.postId
+            where p.customerUserId = :customerId and p.deletedAt is null
+              and c.deletedAt is null and c.authorUserId <> :customerId
+            group by p.postId, p.postStatus
+            """)
+    List<CustomerPostCommentActivity> latestExternalByCustomer(@Param("customerId") Integer customerId);
 }

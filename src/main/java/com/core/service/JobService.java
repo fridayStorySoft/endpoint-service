@@ -11,6 +11,7 @@ import com.core.dto.StopActionRequest;
 import com.core.entity.DeliveryJobEvent;
 import com.core.repository.DeliveryJobEventRepository;
 import com.core.service.notification.TeamNotifier;
+import com.core.service.customer.CustomerPostOrderSync;
 import com.core.service.team.TeamService;
 import com.core.constant.JobStatus;
 import com.core.constant.OrderStatus;
@@ -104,6 +105,8 @@ public class JobService {
     private final DeliveryJobEventRepository deliveryJobEventRepository;
     private final UserRepository userRepository;
     private final TeamNotifier teamNotifier;
+    // a customer post follows the status of the order made for it (customer-owner-sync/design.md §7)
+    private final CustomerPostOrderSync customerPostOrderSync;
 
     @Transactional
     public JobResponse createJob(JobRequest request, String username) {
@@ -159,6 +162,8 @@ public class JobService {
         }
         deliveryRoutingRepository.saveAll(routings);
         orderRepository.saveAll(orders);
+        orders.forEach(order -> customerPostOrderSync.sync(order, username));
+        orders.forEach(order -> customerPostOrderSync.scheduled(order, savedJob.getScheduledDate()));
 
         return mapToResponse(savedJob, routings, username);
     }
@@ -200,6 +205,7 @@ public class JobService {
                 order.setOrderStatus(OrderStatus.NEW);
                 order.setUpdatedBy(username);
                 orderRepository.save(order);
+                customerPostOrderSync.sync(order, username);
             }
         }
         deliveryRoutingRepository.deleteAll(toRemove);
@@ -237,6 +243,7 @@ public class JobService {
                         ? OrderStatus.IN_TRANSIT : OrderStatus.ASSIGNED);
                 order.setUpdatedBy(username);
                 orderRepository.save(order);
+                customerPostOrderSync.sync(order, username);
                 finalRoutings.add(DeliveryRouting.builder()
                         .deliveryJob(job)
                         .order(order)
@@ -258,6 +265,11 @@ public class JobService {
         // เหลือแต่จุดที่ส่งแล้ว / ยกเลิกแล้ว → งานจบเลย เหมือนตอนส่งจุดสุดท้าย
         finishIfAllDone(job, finalRoutings, username);
         DeliveryJob savedJob = deliveryJobRepository.save(job);
+        // the customer of a post order hears the (new) appointment day — once per day value
+        if (!"COMPLETED".equalsIgnoreCase(savedJob.getDeliveryStatus())) {
+            finalRoutings.stream().filter(r -> !FINAL_STOP_STATUSES.contains(upper(r.getRoutingStatus())))
+                    .forEach(r -> customerPostOrderSync.scheduled(r.getOrder(), savedJob.getScheduledDate()));
+        }
 
         return mapToResponse(savedJob, finalRoutings, username);
     }
@@ -314,6 +326,7 @@ public class JobService {
             order.setSkipsResetAt(now);
             order.setUpdatedBy(adminUsername);
             orderRepository.save(order);
+            customerPostOrderSync.sync(order, adminUsername);
         }
         job.setDeliveryStatus(JobStatus.NEW);
         job.setCompletedDate(null);
@@ -340,6 +353,7 @@ public class JobService {
                 order.setOrderStatus(OrderStatus.NEW);
                 order.setUpdatedBy(username);
                 orderRepository.save(order);
+                customerPostOrderSync.sync(order, username);
             }
         }
 
@@ -432,6 +446,7 @@ public class JobService {
         order.setDeliveryDate(LocalDateTime.now(clock));
         order.setUpdatedBy(username);
         orderRepository.save(order);
+        customerPostOrderSync.sync(order, username);
 
         recordAt(jobId, routing.getOrder(), JobEventType.STOP_COMPLETED, null, null, location, username);
         return finishJobIfAllDone(routing.getDeliveryJob(), username);
@@ -479,6 +494,7 @@ public class JobService {
         order.setDeliveryDate(null);
         order.setUpdatedBy(username);
         orderRepository.save(order);
+        customerPostOrderSync.sync(order, username);
 
         record(jobId, orderId, JobEventType.STOP_UNDONE, null, null, username);
         return finishJobIfAllDone(routing.getDeliveryJob(), username);
@@ -529,11 +545,49 @@ public class JobService {
         return finishJobIfAllDone(routing.getDeliveryJob(), username);
     }
 
+    /** ผลของการที่ลูกค้ายกเลิกโพสที่อยู่ในงาน: jobId ของงาน + ยกเลิกแล้ว (true) หรือส่งคำขอยกเลิก (false) */
+    public record CustomerCancelOutcome(Long jobId, String jobCode, boolean cancelled) {
+    }
+
+    /**
+     * ลูกค้ายกเลิกโพสที่ order อยู่ในงานที่ยังไม่ปิด (customer-owner-sync/design.md §8) — ผู้เรียกตรวจสิทธิ์ลูกค้าแล้ว
+     * · งานยังไม่ออกรถ: จุดเป็น "ยกเลิก" ทันที (order CANCELLED) ไม่เริ่มงาน
+     * · ออกรถแล้ว: จุดเป็น "แจ้งยกเลิก" รอเจ้าของอนุมัติ (order ไม่เปลี่ยน) — ใช้ approve / rejectCancel เดิม
+     */
+    @Transactional
+    public CustomerCancelOutcome cancelStopForCustomer(Order order, String customerUsername) {
+        DeliveryRouting routing = deliveryRoutingRepository.findByOrderOrderId(order.getOrderId()).stream()
+                .filter(r -> "A".equals(r.getDeliveryJob().getStatus())
+                        && !JobStatus.COMPLETED.equalsIgnoreCase(r.getDeliveryJob().getDeliveryStatus()))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("ยกเลิกไม่ได้ — โพสนี้เปลี่ยนสถานะแล้ว"));
+        DeliveryJob job = routing.getDeliveryJob();
+        String status = upper(routing.getRoutingStatus());
+        if (STOP_COMPLETED.equals(status) || STOP_CANCELLED.equals(status)) {
+            throw new IllegalArgumentException("ยกเลิกไม่ได้ — โพสนี้เปลี่ยนสถานะแล้ว");
+        }
+        String note = "ลูกค้ายกเลิกในแอป";
+        if (!JobStatus.IN_PROGRESS.equalsIgnoreCase(job.getDeliveryStatus())) {
+            cancelOrderOfStop(routing, StopReason.CHANGED_MIND, note, customerUsername);
+            record(job.getJobId(), order.getOrderId(), JobEventType.STOP_CANCELLED, StopReason.CHANGED_MIND, note,
+                    customerUsername);
+            finishJobIfAllDone(job, customerUsername);
+            return new CustomerCancelOutcome(job.getJobId(), job.getJobCode(), true);
+        }
+        if (!STOP_CANCEL_REQUESTED.equals(status)) {
+            setStopStatus(routing, STOP_CANCEL_REQUESTED, StopReason.CHANGED_MIND, note, customerUsername);
+            record(job.getJobId(), order.getOrderId(), JobEventType.STOP_CANCEL_REQUESTED, StopReason.CHANGED_MIND, note,
+                    customerUsername);
+        }
+        return new CustomerCancelOutcome(job.getJobId(), job.getJobCode(), false);
+    }
+
     /** เจ้าของไม่อนุมัติ → จุดกลับเป็นรอจัดส่ง คนส่งต้องไปส่งต่อ (หรือข้าม) */
     @Transactional
     public JobResponse rejectCancel(Long jobId, Long orderId, String username) {
         DeliveryRouting routing = findCancelRequestOfOwner(jobId, orderId, username);
         setStopStatus(routing, "NEW", null, null, username);
+        customerPostOrderSync.cancelRejected(routing.getOrder(), username);
         record(jobId, orderId, JobEventType.STOP_CANCEL_REJECTED, null, null, username);
         notifyDriverOfCancelAnswer(routing, false);
         return finishJobIfAllDone(routing.getDeliveryJob(), username);
@@ -655,6 +709,7 @@ public class JobService {
                 order.setOrderStatus(OrderStatus.IN_TRANSIT);
                 order.setUpdatedBy(username);
                 orderRepository.save(order);
+                customerPostOrderSync.sync(order, username);
             }
         }
     }
@@ -693,6 +748,7 @@ public class JobService {
         order.setOrderStatus(OrderStatus.CANCELLED);
         order.setUpdatedBy(username);
         orderRepository.save(order);
+        customerPostOrderSync.sync(order, username);
     }
 
     private void notifyDriverOfCancelAnswer(DeliveryRouting routing, boolean approved) {
@@ -830,6 +886,7 @@ public class JobService {
             order.setOrderStatus(skips >= MAX_SKIPS_BEFORE_FAILED ? OrderStatus.FAILED : OrderStatus.PENDING);
             order.setUpdatedBy(username);
             orderRepository.save(order);
+            customerPostOrderSync.sync(order, username);
         }
         job.setDeliveryStatus("COMPLETED");
         job.setCompletedDate(LocalDateTime.now());
@@ -1433,6 +1490,7 @@ public class JobService {
                 .displayName(driver.getDisplayName())
                 .phone(manage && people.sameTeam() ? people.driverPhone() : null)
                 .pictureUrl(driver.getPictureUrl())
+                .frameLevel(driver.getFrameLevel())
                 .build();
     }
 
@@ -1472,6 +1530,7 @@ public class JobService {
                 .ownerUsername(job.getCreatedBy())
                 .ownerDisplayName(people != null && people.owner() != null ? people.owner().getDisplayName() : null)
                 .ownerPictureUrl(people != null && people.owner() != null ? people.owner().getPictureUrl() : null)
+                .ownerFrameLevel(people != null && people.owner() != null ? people.owner().getFrameLevel() : null)
                 .assignedDriver(assignedDriverFor(people, manage))
                 .ownerDelivers(job.isOwnerDelivers() && job.getAssignedDriverId() == null)
                 .ownerPhone(!manage && people != null && people.sameTeam() ? people.ownerPhone() : null)

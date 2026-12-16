@@ -4,6 +4,7 @@ import com.authen.entity.User;
 import com.authen.repository.UserRepository;
 import com.common.exception.NotFoundException;
 import com.core.constant.AccountRole;
+import com.core.dto.customer.CustomerPostCommentActivity;
 import com.core.dto.customer.CustomerPostCommentRequest;
 import com.core.dto.customer.CustomerPostCommentResponse;
 import com.core.entity.CustomerPostComment;
@@ -24,8 +25,9 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * Comments on a customer post. Now only the post's customer reads / writes (permissions-customer-data.sql); owners
- * will join through the same table once the owner side sees posts.
+ * Comments on a customer post: the post's customer, and owners who can see the post (feed / their own job —
+ * {@link PostOfferService}). Owners never see phone numbers / links: their view is masked and what they write is
+ * masked before it is saved ({@link ContactMask}).
  */
 @Service
 @RequiredArgsConstructor
@@ -41,6 +43,7 @@ public class CustomerPostCommentService {
     private final CustomerPostRepository customerPostRepository;
     private final CustomerPostCommentRepository commentRepository;
     private final UserRepository userRepository;
+    private final PostCommentNotifier notifier;
     private final Clock clock;
 
     /**
@@ -49,7 +52,11 @@ public class CustomerPostCommentService {
      */
     @Transactional(readOnly = true)
     public List<CustomerPostCommentResponse> list(String username, Long postId) {
-        User me = requirePostOwner(username, postId);
+        return listAs(requirePostOwner(username, postId), postId, false);
+    }
+
+    /** Same list for a user already allowed to see the post; {@code masked} = hide phone numbers / links. */
+    List<CustomerPostCommentResponse> listAs(User me, Long postId, boolean masked) {
         List<CustomerPostComment> all = commentRepository.findByPostIdOrderByCreatedAtAscCommentIdAsc(postId);
         Set<Long> parentsWithLiveReplies = all.stream()
                 .filter(c -> c.getDeletedAt() == null && c.getParentCommentId() != null)
@@ -58,12 +65,16 @@ public class CustomerPostCommentService {
         List<CustomerPostComment> shown = all.stream()
                 .filter(c -> c.getDeletedAt() == null || parentsWithLiveReplies.contains(c.getCommentId()))
                 .toList();
-        return toResponses(shown, me);
+        return toResponses(shown, me, masked);
     }
 
     @Transactional
     public CustomerPostCommentResponse add(String username, Long postId, CustomerPostCommentRequest request) {
-        User me = requirePostOwner(username, postId);
+        return addAs(requirePostOwner(username, postId), postId, request, false);
+    }
+
+    /** Adds as a user already allowed to see the post; {@code masked} = hide phone numbers / links before saving. */
+    CustomerPostCommentResponse addAs(User me, Long postId, CustomerPostCommentRequest request, boolean masked) {
         String body = request == null || request.getBody() == null ? "" : request.getBody().trim();
         if (body.isEmpty()) {
             throw new IllegalArgumentException(COMMENT_REQUIRED);
@@ -76,16 +87,20 @@ public class CustomerPostCommentService {
                 .postId(postId)
                 .parentCommentId(parentId)
                 .authorUserId(me.getUserId())
-                .body(body)
+                .body(masked ? ContactMask.mask(body) : body)
                 .createdAt(LocalDateTime.now(clock))
                 .build());
-        return toResponses(List.of(saved), me).get(0);
+        notifier.commentAdded(me, saved);
+        return toResponses(List.of(saved), me, masked).get(0);
     }
 
     /** Only the author deletes (soft) their own comment — someone else's = 404. */
     @Transactional
     public void delete(String username, Long postId, Long commentId) {
-        User me = requirePostOwner(username, postId);
+        deleteAs(requirePostOwner(username, postId), postId, commentId);
+    }
+
+    void deleteAs(User me, Long postId, Long commentId) {
         CustomerPostComment comment = commentRepository.findByCommentIdAndPostIdAndDeletedAtIsNull(commentId, postId)
                 .filter(c -> c.getAuthorUserId().equals(me.getUserId()))
                 .orElseThrow(() -> new NotFoundException(COMMENT_NOT_FOUND));
@@ -100,6 +115,12 @@ public class CustomerPostCommentService {
         }
         return commentRepository.countByPostIds(postIds).stream()
                 .collect(Collectors.toMap(row -> (Long) row[0], row -> (Long) row[1]));
+    }
+
+    @Transactional(readOnly = true)
+    public List<CustomerPostCommentActivity> listActivity(String username) {
+        User me = customerAccess.requireCustomer(username);
+        return commentRepository.latestExternalByCustomer(me.getUserId());
     }
 
     /**
@@ -122,7 +143,7 @@ public class CustomerPostCommentService {
         return me;
     }
 
-    private List<CustomerPostCommentResponse> toResponses(List<CustomerPostComment> comments, User me) {
+    private List<CustomerPostCommentResponse> toResponses(List<CustomerPostComment> comments, User me, boolean masked) {
         Map<Integer, User> authors = userRepository.findAllById(comments.stream()
                         .filter(c -> c.getDeletedAt() == null)
                         .map(CustomerPostComment::getAuthorUserId).filter(Objects::nonNull).distinct().toList())
@@ -141,8 +162,10 @@ public class CustomerPostCommentService {
             return CustomerPostCommentResponse.builder()
                     .commentId(c.getCommentId())
                     .parentCommentId(c.getParentCommentId())
-                    .body(c.getBody())
-                    .authorName(displayName(author))
+                    .body(masked ? ContactMask.mask(c.getBody()) : c.getBody())
+                    // owners see a customer's first name only (feed rule, design §4)
+                    .authorName(masked && AccountRole.CUSTOMER.equals(authorType(author)) ? PostOfferService.firstName(author)
+                            : displayName(author))
                     .authorType(authorType(author))
                     .mine(c.getAuthorUserId().equals(me.getUserId()))
                     .createdAt(c.getCreatedAt())

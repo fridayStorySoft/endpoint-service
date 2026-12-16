@@ -17,6 +17,9 @@ import com.core.repository.OrderRepository;
 import com.core.service.clients.MasterDataService;
 import com.core.dto.master.AddressInfoDto;
 import lombok.RequiredArgsConstructor;
+import com.core.repository.CustomerPostRepository;
+import com.core.service.customer.CustomerPostOrderSync;
+import com.master.repository.ConfigurationRepository;
 import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.stereotype.Service;
@@ -27,6 +30,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -48,9 +52,54 @@ public class OrderService {
     private final Clock clock;
     private final AreaSelectionGuard areaSelectionGuard;
     private final OrderGeoLocator orderGeoLocator;
+    // orders made from a customer post (customer-owner-sync/design.md §6, §10)
+    private final CustomerPostOrderSync customerPostOrderSync;
+    private final CustomerPostRepository customerPostRepository;
+    private final ConfigurationRepository configurationRepository;
+
+    /** Order channel of orders made from a customer post — not offered in the order form. */
+    public static final String APP_POST_PLATFORM = "APP_POST";
+    static final String POST_ORDER_NO_DELETE = "ออเดอร์นี้มาจากโพสลูกค้า — ลบไม่ได้ ใช้ยกเลิกแทน";
+    static final String POST_ORDER_ADDRESS_LOCKED = "ที่อยู่ส่งของออเดอร์จากโพสลูกค้าแก้ไม่ได้";
+    static final String APP_POST_NOT_SELECTABLE = "ช่องทาง \"โพสในแอป\" ใช้กับออเดอร์จากโพสลูกค้าเท่านั้น";
 
     @Transactional
     public OrderResponse createOrder(OrderRequest request, String username) {
+        Long appPost = appPostPlatformId();
+        if (appPost != null && appPost.equals(request.getPlatformId())) {
+            throw new IllegalArgumentException(APP_POST_NOT_SELECTABLE);
+        }
+        return doCreateOrder(request, username);
+    }
+
+    /**
+     * The order an owner gets when matched with a customer post (customer-owner-sync/design.md §6) — channel "โพสในแอป".
+     * The caller links the post to the returned order.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public OrderResponse createOrderFromCustomerPost(OrderRequest request, String ownerUsername) {
+        request.setPlatformId(appPostPlatformId());
+        if (request.getPlatformId() == null) {
+            throw new IllegalStateException("configuration APP_POST is missing — run db/alter-add-customer-post-feed.sql");
+        }
+        return doCreateOrder(request, ownerUsername);
+    }
+
+    /** Order id → post id for orders made from a customer post (others left out). */
+    @Transactional(readOnly = true)
+    public Map<Long, Long> customerPostIds(java.util.Collection<Long> orderIds) {
+        if (orderIds == null || orderIds.isEmpty()) {
+            return Map.of();
+        }
+        return customerPostRepository.findPostIdsByOrderIds(orderIds).stream()
+                .collect(java.util.stream.Collectors.toMap(row -> (Long) row[0], row -> (Long) row[1], (a, b) -> a));
+    }
+
+    private Long appPostPlatformId() {
+        return configurationRepository.findByCode(APP_POST_PLATFORM).map(c -> c.getConfigId()).orElse(null);
+    }
+
+    private OrderResponse doCreateOrder(OrderRequest request, String username) {
         // ออเดอร์ใหม่ (รวมคัดลอก) เลือกพื้นที่ที่ผู้ดูแลระบบปิดไว้ไม่ได้ (admin.md US-ADM-06)
         areaSelectionGuard.requireSelectable(areaOf(request), AreaSelectionGuard.AreaCodes.NONE);
         Customer customer = createCustomer(request.getCustomer(), username);
@@ -97,6 +146,16 @@ public class OrderService {
         // ASSIGNED / IN_TRANSIT อยู่ในงานที่ยังเปิด ห้ามแก้ที่อยู่เพราะกระทบการคำนวณระยะทางของ job
         // PENDING แก้ได้ — งานที่ข้ามไว้ปิดไปแล้ว และต้องแก้ที่อยู่ผิดก่อนจัดเข้างานรอบถัดไป
         boolean locationLocked = OrderStatus.IN_TRANSIT.equals(currentStatus) || OrderStatus.ASSIGNED.equals(currentStatus);
+        boolean fromPost = customerPostRepository.existsByOrderIdAndDeletedAtIsNull(orderId);
+        if (fromPost && addressChanged(order.getAddress(), request.getAddress())) {
+            throw new IllegalArgumentException(POST_ORDER_ADDRESS_LOCKED);
+        }
+        if (!fromPost) {
+            Long appPost = appPostPlatformId();
+            if (appPost != null && appPost.equals(request.getPlatformId()) && !appPost.equals(order.getPlatformId())) {
+                throw new IllegalArgumentException(APP_POST_NOT_SELECTABLE);
+            }
+        }
 
         // Update customer
         Customer customer = order.getCustomer();
@@ -152,7 +211,9 @@ public class OrderService {
         // orderStatus ไม่รับจาก request — เปลี่ยนได้เฉพาะผ่าน complete/cancel และ JobService
         // (ไม่งั้นแก้ order ที่อยู่ใน job จะกลายเป็น NEW ทั้งที่ยังผูกกับ job อยู่)
         order.setUpdatedBy(username);
-        order.setPlatformId(request.getPlatformId());
+        if (!fromPost) {
+            order.setPlatformId(request.getPlatformId());
+        }
 
         Order savedOrder = orderRepository.save(order);
         return mapToResponse(savedOrder);
@@ -173,6 +234,7 @@ public class OrderService {
         order.setUpdatedBy(username);
 
         Order savedOrder = orderRepository.save(order);
+        customerPostOrderSync.sync(savedOrder, username);
         return mapToResponse(savedOrder);
     }
 
@@ -190,12 +252,16 @@ public class OrderService {
         order.setUpdatedBy(username);
 
         Order savedOrder = orderRepository.save(order);
+        customerPostOrderSync.sync(savedOrder, username);
         return mapToResponse(savedOrder);
     }
 
     @Transactional
     public void deleteOrder(Long orderId, String username) {
         Order order = findOwnedOrder(orderId, username);
+        if (customerPostRepository.existsByOrderIdAndDeletedAtIsNull(orderId)) {
+            throw new IllegalArgumentException(POST_ORDER_NO_DELETE);
+        }
 
         // ห้ามลบ order ที่อยู่ใน job ที่กำลังส่ง — จะลบ stop ออกจาก job โดย totalOrders ไม่ถูกปรับ
         if (OrderStatus.IN_TRANSIT.equals(order.getOrderStatus()) || OrderStatus.ASSIGNED.equals(order.getOrderStatus())) {
@@ -230,6 +296,7 @@ public class OrderService {
         order.setStatus("I");
         order.setUpdatedBy(adminUsername);
         orderRepository.save(order);
+        customerPostOrderSync.orderRemoved(order, adminUsername);
     }
 
     /**
@@ -252,6 +319,7 @@ public class OrderService {
         order.setSkipsResetAt(LocalDateTime.now(clock));
         order.setUpdatedBy(adminUsername);
         orderRepository.save(order);
+        customerPostOrderSync.sync(order, adminUsername);
     }
 
     private static AreaSelectionGuard.AreaCodes areaOf(OrderRequest request) {
@@ -377,6 +445,20 @@ public class OrderService {
                                 .build())
                         .build())
                 .toList();
+    }
+
+    /** Delivery address of a post order is fixed by the post (design D4): area, house number and map link. */
+    private static boolean addressChanged(OrderAddress current, OrderRequest.AddressInfo wanted) {
+        if (wanted == null) {
+            return false;
+        }
+        return !Objects.equals(blank(current.getSubdistrictCode()), blank(wanted.getSubdistrictCode()))
+                || !Objects.equals(blank(current.getAddressLine()), blank(wanted.getAddressLine()))
+                || !Objects.equals(blank(current.getMapLink()), blank(wanted.getMapLink()));
+    }
+
+    private static String blank(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     /** ค่าที่ใช้หาพิกัดบ้าน ({@link OrderGeoLocator}) รวมเป็นข้อความเดียว ไว้เทียบว่าเปลี่ยนหรือไม่ */

@@ -66,6 +66,19 @@ public class User {
     @Formula("(select ui.picture_url from user_identities ui where ui.user_id = user_id and ui.provider = 'LINE')")
     private String pictureUrl;
 
+    // Finished work for the profile frame (ProfileFrame.of) — read-only sub-select like pictureUrl:
+    // customer = own posts COMPLETED · driver = jobs assigned to them COMPLETED · admin = 0 · owner = own jobs COMPLETED
+    @Formula("(select case r.role_name"
+            + " when 'CUSTOMER' then (select count(*) from customer_posts cp"
+            + "   where cp.customer_user_id = user_id and cp.post_status = 'COMPLETED')"
+            + " when 'DRIVER' then (select count(*) from delivery_jobs dj"
+            + "   where dj.assigned_driver_id = user_id and dj.status = 'A' and dj.delivery_status = 'COMPLETED')"
+            + " when 'ADMIN' then 0"
+            + " else (select count(*) from delivery_jobs dj"
+            + "   where dj.created_by = username and dj.status = 'A' and dj.delivery_status = 'COMPLETED')"
+            + " end from roles r where r.role_id = role_id)")
+    private Long finishedJobCount;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

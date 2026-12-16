@@ -1,8 +1,10 @@
 package com.core.service.profile;
 
+import com.core.constant.ProfileFrame;
 import com.authen.entity.User;
 import com.authen.repository.UserRepository;
 import com.common.exception.PermissionDeniedException;
+import com.core.constant.AccountRole;
 import com.core.constant.DriverAvailability;
 import com.core.dto.AvailabilityRequest;
 import com.core.dto.ContactInfo;
@@ -48,6 +50,7 @@ public class ProfileService {
     static final String SUBDISTRICT_REQUIRED = "กรุณาเลือกตำบล";
     static final String AVAILABILITY_INVALID = "สถานะรับงานไม่ถูกต้อง";
     static final String DRIVER_ONLY = "ไม่มีสิทธิ์ทำรายการนี้";
+    static final String VEHICLE_PLATE_OWNER_ONLY = "เฉพาะบัญชีเจ้าของรถที่ตั้งป้ายทะเบียนได้";
 
     private final UserRepository userRepository;
     private final UserProfileRepository userProfileRepository;
@@ -69,6 +72,11 @@ public class ProfileService {
     @Transactional
     public ProfileResponse updateMyProfile(String username, ProfileUpdateRequest request) {
         User me = currentUser(username);
+        String plateInput = request.getVehiclePlate();
+        if (plateInput != null && !isOwner(me)) {
+            throw new PermissionDeniedException(VEHICLE_PLATE_OWNER_ONLY);
+        }
+        String vehiclePlate = blankToNull(plateInput);
         String phone = normalizePhone(request.getPhone());
         String addressLine = blankToNull(request.getAddressLine());
         String subdistrictCode = blankToNull(request.getSubdistrictCode());
@@ -92,12 +100,15 @@ public class ProfileService {
         userRepository.save(me);
 
         UserProfile profile = existing.orElse(null);
-        if (area != null || profile != null) {
+        if (area != null || profile != null || vehiclePlate != null) {
             profile = profile != null ? profile : newProfile(me.getUserId());
             profile.setAddressLine(area == null ? null : addressLine);
             profile.setSubdistrictCode(area == null ? null : area.getSubdistrictCode());
             profile.setDistrictCode(area == null ? null : area.getDistrictCode());
             profile.setProvinceCode(area == null ? null : area.getProvinceCode());
+            if (plateInput != null) {
+                profile.setVehiclePlate(vehiclePlate);
+            }
             profile.setUpdatedAt(LocalDateTime.now(clock));
             profile.setUpdatedBy(me.getUsername());
             userProfileRepository.save(profile);
@@ -149,6 +160,23 @@ public class ProfileService {
             contacts.put(user.getUserId(), new ContactInfo(user.getPhone(), addressText(profile, area)));
         }
         return contacts;
+    }
+
+    public record CarrierDetails(String addressText, String vehiclePlate, String baseArea) {}
+
+    /** The caller decides whether the customer may see the full address and plate. */
+    @Transactional(readOnly = true)
+    public Map<Integer, CarrierDetails> carrierDetailsOf(Collection<User> carriers) {
+        Map<Integer, UserProfile> profiles = profilesById(carriers.stream().filter(ProfileService::isOwner)
+                .map(User::getUserId).toList());
+        Map<String, AddressInfoDto> areas = areasOf(profiles.values());
+        return profiles.values().stream().collect(Collectors.toMap(UserProfile::getUserId, profile -> {
+            String code = profile.getSubdistrictCode();
+            AddressInfoDto area = code == null ? null : areas.get(code);
+            String baseArea = area == null ? null : blankToNull(Stream.of(prefixed("อ.", area.getDistrictName()),
+                    prefixed("จ.", area.getProvinceName())).filter(Objects::nonNull).collect(Collectors.joining(" ")));
+            return new CarrierDetails(addressText(profile, area), profile.getVehiclePlate(), baseArea);
+        }));
     }
 
     /** Availability per driver id; no profile row = AVAILABLE. */
@@ -219,7 +247,10 @@ public class ProfileService {
                 .lastName(me.getLastName())
                 .phone(me.getPhone())
                 .pictureUrl(me.getPictureUrl())
+                .frameLevel(ProfileFrame.of(me.getFinishedJobCount()))
+                .finishedJobCount(me.getFinishedJobCount() == null ? 0 : me.getFinishedJobCount())
                 .address(address)
+                .vehiclePlate(profile != null && isOwner(me) ? profile.getVehiclePlate() : null)
                 .availability(driver ? Optional.ofNullable(profile).map(UserProfile::getAvailabilityStatus)
                         .orElse(DriverAvailability.AVAILABLE) : null)
                 .delivering(driver && deliveringOf(List.of(me.getUserId())).contains(me.getUserId()))
@@ -247,6 +278,10 @@ public class ProfileService {
     private User currentUser(String username) {
         return userRepository.findByUsername(username)
                 .orElseThrow(() -> new IllegalArgumentException("User not found"));
+    }
+
+    private static boolean isOwner(User user) {
+        return user.getRole() != null && AccountRole.isOwner(user.getRole().getRoleName());
     }
 
     private static String prefixed(String prefix, String name) {

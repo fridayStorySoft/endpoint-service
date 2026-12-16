@@ -1,5 +1,7 @@
 package com.core.service.admin;
 
+import com.core.service.customer.AccountClosureService;
+
 import com.authen.entity.User;
 import com.authen.repository.UserRepository;
 import com.authen.repository.UserSessionRepository;
@@ -64,6 +66,9 @@ public class AdminService {
     private final JobService jobService;
     private final PasswordEncoder passwordEncoder;
     private final Clock clock;
+    // flow-gap fixes 2026-12-12: who did what · customer posts of a closed account
+    private final AdminAuditService audit;
+    private final AccountClosureService accountClosure;
 
     // ---- users ----
 
@@ -83,6 +88,8 @@ public class AdminService {
         user.setIsActive(false);
         userRepository.save(user);
         userSessionRepository.deleteByUserId(userId);
+        accountClosure.accountClosed(user, false, admin.getUsername());
+        audit.log(admin.getUsername(), "USER_DISABLED", "USER", userId.longValue(), user.getUsername(), roleOf(user));
         log.info("admin {} disabled user {}", admin.getUsername(), user.getUsername());
         return toUserResponse(user);
     }
@@ -93,6 +100,7 @@ public class AdminService {
         User user = findManageableUser(userId);
         user.setIsActive(true);
         userRepository.save(user);
+        audit.log(admin.getUsername(), "USER_ENABLED", "USER", userId.longValue(), user.getUsername(), roleOf(user));
         log.info("admin {} enabled user {}", admin.getUsername(), user.getUsername());
         return toUserResponse(user);
     }
@@ -118,6 +126,8 @@ public class AdminService {
         userSessionRepository.deleteByUserId(userId);
         teamMemberRepository.endAllOfUser(userId, now, admin.getUsername());
         jobDriverRequestRepository.cancelPendingOfUser(userId, now, admin.getUsername());
+        accountClosure.accountClosed(user, true, admin.getUsername());
+        audit.log(admin.getUsername(), "USER_DELETED", "USER", userId.longValue(), user.getUsername(), roleOf(user));
         log.info("admin {} deleted user {}", admin.getUsername(), user.getUsername());
     }
 
@@ -129,6 +139,7 @@ public class AdminService {
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         userRepository.save(user);
         userSessionRepository.deleteByUserId(userId);
+        audit.log(admin.getUsername(), "USER_PASSWORD_SET", "USER", userId.longValue(), user.getUsername(), null);
         log.info("admin {} set a new password for user {}", admin.getUsername(), user.getUsername());
     }
 
@@ -155,13 +166,17 @@ public class AdminService {
     @Transactional
     public void resetOrder(String adminUsername, Long orderId) {
         requireAdmin(adminUsername);
+        String code = orderCode(orderId);
         orderService.resetOrderAsAdmin(orderId, adminUsername);
+        audit.log(adminUsername, "ORDER_RESET", "ORDER", orderId, code, null);
     }
 
     @Transactional
     public void deleteOrder(String adminUsername, Long orderId) {
         requireAdmin(adminUsername);
+        String code = orderCode(orderId);
         orderService.deleteOrderAsAdmin(orderId, adminUsername);
+        audit.log(adminUsername, "ORDER_DELETED", "ORDER", orderId, code, null);
     }
 
     // ---- jobs ----
@@ -188,16 +203,40 @@ public class AdminService {
     @Transactional
     public void resetJob(String adminUsername, Long jobId) {
         requireAdmin(adminUsername);
+        String code = jobCode(jobId);
         jobService.resetJobAsAdmin(jobId, adminUsername);
+        audit.log(adminUsername, "JOB_RESET", "JOB", jobId, code, null);
     }
 
     @Transactional
     public void deleteJob(String adminUsername, Long jobId) {
         requireAdmin(adminUsername);
+        String code = jobCode(jobId);
         jobService.deleteJobAsAdmin(jobId, adminUsername);
+        audit.log(adminUsername, "JOB_DELETED", "JOB", jobId, code, null);
+    }
+
+    // ---- audit log ----
+
+    @Transactional(readOnly = true)
+    public AdminAuditService.AuditPage auditLog(String adminUsername, String query, int page) {
+        requireAdmin(adminUsername);
+        return audit.list(query, page);
     }
 
     // ---- helpers ----
+
+    private String orderCode(Long orderId) {
+        return orderId == null ? null : orderRepository.findById(orderId).map(Order::getOrderCode).orElse(null);
+    }
+
+    private String jobCode(Long jobId) {
+        return jobId == null ? null : deliveryJobRepository.findById(jobId).map(DeliveryJob::getJobCode).orElse(null);
+    }
+
+    private static String roleOf(User user) {
+        return user.getRole() == null ? null : "role " + user.getRole().getRoleName();
+    }
 
     /** ผู้เรียกต้องเป็นบัญชี ADMIN ที่ยังใช้งานได้ ไม่งั้น 403 */
     User requireAdmin(String username) {

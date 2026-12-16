@@ -1,5 +1,7 @@
 package com.core.repository;
 
+import com.core.dto.customer.CustomerPostCommentActivity;
+import com.core.entity.CustomerPost;
 import com.core.entity.CustomerPostComment;
 import com.core.entity.Order;
 import org.junit.jupiter.api.Test;
@@ -38,7 +40,7 @@ class CustomerPostCommentRepositoryTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    @EntityScan(basePackageClasses = Order.class)
+    @EntityScan(basePackageClasses = {Order.class, com.authen.entity.User.class})
     @EnableJpaRepositories(basePackageClasses = CustomerPostCommentRepository.class)
     static class JpaSliceConfig {
     }
@@ -86,8 +88,40 @@ class CustomerPostCommentRepositoryTest {
         assertThat(repository.findByCommentIdAndPostIdAndDeletedAtIsNull(deleted.getCommentId(), 10L)).isEmpty();
     }
 
+    @Test
+    void should_returnLatestLiveExternalComment_when_customerOwnsThePost() {
+        //GIVEN
+        Long ownPost = savePost(1, null);
+        Long otherPost = savePost(2, null);
+        Long deletedPost = savePost(1, T);
+        save(ownPost, null, T, null, 2);
+        CustomerPostComment latest = save(ownPost, null, T.plusMinutes(1), null, 2);
+        save(ownPost, null, T.plusMinutes(2), null, 1);
+        save(ownPost, null, T.plusMinutes(3), T.plusMinutes(4), 2);
+        save(otherPost, null, T, null, 3);
+        save(deletedPost, null, T, null, 2);
+        em.flush();
+
+        //WHEN
+        List<CustomerPostCommentActivity> activity = repository.latestExternalByCustomer(1);
+
+        //THEN
+        assertThat(activity).containsExactly(new CustomerPostCommentActivity(ownPost, "OPEN", latest.getCommentId()));
+    }
+
+    private Long savePost(int customerId, LocalDateTime deletedAt) {
+        return em.persist(CustomerPost.builder().customerUserId(customerId).postStatus("OPEN").itemText("Documents")
+                .vehicleSize("ANY").dropoffSubdistrictCode("470101").deliveryDate(T.toLocalDate())
+                .timeWindow("ANY").contactPhone("0812345678").postedAt(T).createdAt(T).deletedAt(deletedAt).build())
+                .getPostId();
+    }
+
     private CustomerPostComment save(Long postId, Long parentId, LocalDateTime createdAt, LocalDateTime deletedAt) {
-        return em.persist(CustomerPostComment.builder().postId(postId).parentCommentId(parentId).authorUserId(1)
+        return save(postId, parentId, createdAt, deletedAt, 1);
+    }
+
+    private CustomerPostComment save(Long postId, Long parentId, LocalDateTime createdAt, LocalDateTime deletedAt, int authorId) {
+        return em.persist(CustomerPostComment.builder().postId(postId).parentCommentId(parentId).authorUserId(authorId)
                 .body("b").createdAt(createdAt).deletedAt(deletedAt).build());
     }
 }

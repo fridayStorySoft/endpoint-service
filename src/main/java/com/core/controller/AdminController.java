@@ -1,5 +1,9 @@
 package com.core.controller;
 
+import com.core.dto.report.ReportDtos;
+import com.core.service.admin.AdminAuditService;
+import com.core.service.admin.AdminModerationService;
+
 import com.common.dto.ApiResponse;
 import com.core.dto.admin.AdminActiveRequest;
 import com.core.dto.admin.AdminAreaRequest;
@@ -34,6 +38,8 @@ public class AdminController {
 
     private final AdminService adminService;
     private final AdminAddressService adminAddressService;
+    private final AdminModerationService moderationService;
+    private final AdminAuditService auditService;
     private final SecurityService securityService;
 
     // ---- users ----
@@ -155,7 +161,7 @@ public class AdminController {
     public ResponseEntity<ApiResponse<AdminAreaResponse>> createProvince(
             @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader,
             @Valid @RequestBody AdminAreaRequest request) {
-        return ResponseEntity.ok(ApiResponse.success(adminAddressService.createProvince(admin(authHeader), request)));
+        return ResponseEntity.ok(ApiResponse.success(auditArea(authHeader, "AREA_CREATED", "PROVINCE", adminAddressService.createProvince(admin(authHeader), request))));
     }
 
     @Operation(summary = "Rename a province", description = "Only the name; code cannot change")
@@ -165,7 +171,7 @@ public class AdminController {
             @PathVariable Long provinceId,
             @Valid @RequestBody AdminAreaRequest request) {
         return ResponseEntity.ok(ApiResponse.success(
-                adminAddressService.updateProvince(admin(authHeader), provinceId, request)));
+                auditArea(authHeader, "AREA_UPDATED", "PROVINCE", adminAddressService.updateProvince(admin(authHeader), provinceId, request))));
     }
 
     @Operation(summary = "Disable / enable a province", description = "Disabled = hidden from the address pickers")
@@ -175,7 +181,7 @@ public class AdminController {
             @PathVariable Long provinceId,
             @Valid @RequestBody AdminActiveRequest request) {
         return ResponseEntity.ok(ApiResponse.success(
-                adminAddressService.setProvinceActive(admin(authHeader), provinceId, request.getActive())));
+                auditArea(authHeader, (request.getActive() ? "AREA_ENABLED" : "AREA_DISABLED"), "PROVINCE", adminAddressService.setProvinceActive(admin(authHeader), provinceId, request.getActive()))));
     }
 
     @Operation(summary = "List districts", description = "Optional provinceId; q = part of code / name; paged")
@@ -195,7 +201,7 @@ public class AdminController {
     public ResponseEntity<ApiResponse<AdminAreaResponse>> createDistrict(
             @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader,
             @Valid @RequestBody AdminAreaRequest request) {
-        return ResponseEntity.ok(ApiResponse.success(adminAddressService.createDistrict(admin(authHeader), request)));
+        return ResponseEntity.ok(ApiResponse.success(auditArea(authHeader, "AREA_CREATED", "DISTRICT", adminAddressService.createDistrict(admin(authHeader), request))));
     }
 
     @Operation(summary = "Edit a district", description = "Name, lat / lng; code and province cannot change")
@@ -205,7 +211,7 @@ public class AdminController {
             @PathVariable Long districtId,
             @Valid @RequestBody AdminAreaRequest request) {
         return ResponseEntity.ok(ApiResponse.success(
-                adminAddressService.updateDistrict(admin(authHeader), districtId, request)));
+                auditArea(authHeader, "AREA_UPDATED", "DISTRICT", adminAddressService.updateDistrict(admin(authHeader), districtId, request))));
     }
 
     @Operation(summary = "Disable / enable a district", description = "Enable refused while its province is disabled")
@@ -215,7 +221,7 @@ public class AdminController {
             @PathVariable Long districtId,
             @Valid @RequestBody AdminActiveRequest request) {
         return ResponseEntity.ok(ApiResponse.success(
-                adminAddressService.setDistrictActive(admin(authHeader), districtId, request.getActive())));
+                auditArea(authHeader, (request.getActive() ? "AREA_ENABLED" : "AREA_DISABLED"), "DISTRICT", adminAddressService.setDistrictActive(admin(authHeader), districtId, request.getActive()))));
     }
 
     @Operation(summary = "List subdistricts", description = "Optional districtId; q = part of code / name / zip code; paged")
@@ -236,7 +242,7 @@ public class AdminController {
     public ResponseEntity<ApiResponse<AdminAreaResponse>> createSubdistrict(
             @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader,
             @Valid @RequestBody AdminAreaRequest request) {
-        return ResponseEntity.ok(ApiResponse.success(adminAddressService.createSubdistrict(admin(authHeader), request)));
+        return ResponseEntity.ok(ApiResponse.success(auditArea(authHeader, "AREA_CREATED", "SUBDISTRICT", adminAddressService.createSubdistrict(admin(authHeader), request))));
     }
 
     @Operation(summary = "Edit a subdistrict", description = "Name, zip code, lat / lng; code and district cannot change")
@@ -246,7 +252,7 @@ public class AdminController {
             @PathVariable Long subdistrictId,
             @Valid @RequestBody AdminAreaRequest request) {
         return ResponseEntity.ok(ApiResponse.success(
-                adminAddressService.updateSubdistrict(admin(authHeader), subdistrictId, request)));
+                auditArea(authHeader, "AREA_UPDATED", "SUBDISTRICT", adminAddressService.updateSubdistrict(admin(authHeader), subdistrictId, request))));
     }
 
     @Operation(summary = "Disable / enable a subdistrict", description = "Enable refused while its district is disabled")
@@ -256,7 +262,63 @@ public class AdminController {
             @PathVariable Long subdistrictId,
             @Valid @RequestBody AdminActiveRequest request) {
         return ResponseEntity.ok(ApiResponse.success(
-                adminAddressService.setSubdistrictActive(admin(authHeader), subdistrictId, request.getActive())));
+                auditArea(authHeader, (request.getActive() ? "AREA_ENABLED" : "AREA_DISABLED"), "SUBDISTRICT", adminAddressService.setSubdistrictActive(admin(authHeader), subdistrictId, request.getActive()))));
+    }
+
+    // ---- reports / reviews / audit log (flow-gap fixes 2026-12-12) ----
+
+    @Operation(summary = "List reports", description = "status OPEN / RESOLVED / REJECTED / ALL, newest first, 50 a page")
+    @GetMapping("/reports")
+    public ResponseEntity<ApiResponse<ReportDtos.AdminReportPage>> listReports(
+            @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader,
+            @RequestParam(required = false) String status, @RequestParam(defaultValue = "0") int page) {
+        return ResponseEntity.ok(ApiResponse.success(moderationService.listReports(admin(authHeader), status, page)));
+    }
+
+    @Operation(summary = "Close a report", description = "reject = no problem found · action NONE / HIDE_COMMENT / HIDE_REVIEW / CLOSE_POST")
+    @PatchMapping("/reports/{reportId}/resolve")
+    public ResponseEntity<ApiResponse<ReportDtos.AdminReport>> resolveReport(
+            @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader,
+            @PathVariable Long reportId, @RequestBody ReportDtos.ResolveCommand command) {
+        return ResponseEntity.ok(ApiResponse.success(moderationService.resolve(admin(authHeader), reportId, command)));
+    }
+
+    @Operation(summary = "List reviews", description = "Every review, hidden ones too; q = part of a name / username / comment")
+    @GetMapping("/reviews")
+    public ResponseEntity<ApiResponse<ReportDtos.AdminReviewPage>> listReviews(
+            @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader,
+            @RequestParam(required = false) String q, @RequestParam(defaultValue = "0") int page) {
+        return ResponseEntity.ok(ApiResponse.success(moderationService.listReviews(admin(authHeader), q, page)));
+    }
+
+    @Operation(summary = "Hide a review", description = "Not counted in the stars, not listed")
+    @PatchMapping("/reviews/{reviewId}/hide")
+    public ResponseEntity<ApiResponse<Void>> hideReview(
+            @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader, @PathVariable Long reviewId) {
+        moderationService.hideReview(admin(authHeader), reviewId, true);
+        return ResponseEntity.ok(ApiResponse.success(null, "Hidden"));
+    }
+
+    @Operation(summary = "Show a hidden review again")
+    @PatchMapping("/reviews/{reviewId}/show")
+    public ResponseEntity<ApiResponse<Void>> showReview(
+            @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader, @PathVariable Long reviewId) {
+        moderationService.hideReview(admin(authHeader), reviewId, false);
+        return ResponseEntity.ok(ApiResponse.success(null, "Shown"));
+    }
+
+    @Operation(summary = "What admins did", description = "Newest first, 50 a page; q = part of the admin / action / target")
+    @GetMapping("/audit-logs")
+    public ResponseEntity<ApiResponse<AdminAuditService.AuditPage>> auditLogs(
+            @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader,
+            @RequestParam(required = false) String q, @RequestParam(defaultValue = "0") int page) {
+        return ResponseEntity.ok(ApiResponse.success(adminService.auditLog(admin(authHeader), q, page)));
+    }
+
+    /** Writes the address change to the audit log (the service already checked the caller is an admin). */
+    private AdminAreaResponse auditArea(String authHeader, String action, String kind, AdminAreaResponse response) {
+        auditService.log(admin(authHeader), action, kind, response.getId(), response.getName(), response.getCode());
+        return response;
     }
 
     private String admin(String authHeader) {

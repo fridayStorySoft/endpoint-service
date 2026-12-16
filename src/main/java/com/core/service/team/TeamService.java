@@ -1,5 +1,6 @@
 package com.core.service.team;
 
+import com.core.constant.ProfileFrame;
 import com.authen.entity.User;
 import com.authen.repository.UserRepository;
 import com.common.exception.PermissionDeniedException;
@@ -55,9 +56,7 @@ public class TeamService {
     static final String INVITATION_CLOSED = "คำเชิญนี้ไม่สามารถตอบได้แล้ว";
     static final String MEMBER_NOT_FOUND = "ไม่พบสมาชิก";
     static final String MEMBER_ALREADY_GONE = "สมาชิกนี้ไม่ได้อยู่ในทีมแล้ว";
-    static final String MEMBER_HAS_OPEN_JOBS = "สมาชิกยังมีงานที่ยังไม่ปิด";
     static final String TEAM_NOT_FOUND = "ไม่พบทีม";
-    static final String TEAM_HAS_OPEN_JOBS = "ยังมีงานของทีมนี้ที่ยังไม่ปิด";
     static final String OWNER_ONLY = "ไม่มีสิทธิ์ทำรายการนี้";
 
     private final TeamMemberRepository teamMemberRepository;
@@ -68,6 +67,8 @@ public class TeamService {
     private final ProfileService profileService;
     private final JobDriverRequestRepository jobDriverRequestRepository;
     private final Clock clock;
+    // removing / leaving releases the driver's open jobs (flow-gap fix 2026-12-12)
+    private final JobDriverRequestService jobDriverRequestService;
 
     // ---- owner ----
 
@@ -130,8 +131,8 @@ public class TeamService {
     }
 
     /**
-     * INVITED → CANCELLED (withdraw the invitation) or ACTIVE → REMOVED. Until the reassignment flow is designed
-     * (design §5.4), a member with open assigned jobs cannot be removed.
+     * INVITED → CANCELLED (withdraw the invitation — the driver's unread invitation notification goes too) or
+     * ACTIVE → REMOVED: the member's open jobs of this owner lose their driver (started ones too) and wait for a new one.
      */
     @Transactional
     public TeamMemberResponse removeMember(String username, Long teamMemberId) {
@@ -141,10 +142,17 @@ public class TeamService {
                 .orElseThrow(() -> new IllegalArgumentException(MEMBER_NOT_FOUND));
         User member = userRepository.findById(row.getMemberUserId()).orElse(null);
         switch (row.getMemberStatus()) {
-            case TeamMemberStatus.INVITED -> end(row, TeamMemberStatus.CANCELLED, owner.getUsername());
+            case TeamMemberStatus.INVITED -> {
+                end(row, TeamMemberStatus.CANCELLED, owner.getUsername());
+                // the driver's unread "คำเชิญเข้าทีม" goes too — it would open a Team page without the invitation
+                if (member != null) {
+                    teamNotifier.invitationWithdrawn(row, member);
+                }
+            }
             case TeamMemberStatus.ACTIVE -> {
-                if (deliveryJobRepository.countOpenAssigned(owner.getUsername(), row.getMemberUserId()) > 0) {
-                    throw new IllegalArgumentException(MEMBER_HAS_OPEN_JOBS);
+                // open jobs no longer block (flow-gap fix 2026-12-12): they lose this driver and wait for a new one
+                if (member != null) {
+                    jobDriverRequestService.releaseJobsOnTeamExit(owner, member, true, owner.getUsername());
                 }
                 end(row, TeamMemberStatus.REMOVED, owner.getUsername());
                 // คำขอรับงานที่ยังไม่ตอบ ไม่กันการนำออก แต่ถูกยกเลิกไปด้วย (design assignConfirm G5)
@@ -231,7 +239,7 @@ public class TeamService {
                 .toList();
     }
 
-    /** ACTIVE → LEFT. Same temporary rule as {@link #removeMember}: not while I have open jobs of that owner. */
+    /** ACTIVE → LEFT. My jobs of that owner not started yet go back to the owner; refused while one is on the road. */
     @Transactional
     public TeamMembershipResponse leaveTeam(String username, Long teamMemberId) {
         User me = currentUser(username);
@@ -240,8 +248,9 @@ public class TeamService {
                 .filter(r -> TeamMemberStatus.ACTIVE.equals(r.getMemberStatus()))
                 .orElseThrow(() -> new IllegalArgumentException(TEAM_NOT_FOUND));
         User owner = userRepository.findById(row.getOwnerUserId()).orElse(null);
-        if (owner != null && deliveryJobRepository.countOpenAssigned(owner.getUsername(), me.getUserId()) > 0) {
-            throw new IllegalArgumentException(TEAM_HAS_OPEN_JOBS);
+        // jobs not started go back to the owner; refused only while one is on the road (flow-gap fix 2026-12-12)
+        if (owner != null) {
+            jobDriverRequestService.releaseJobsOnTeamExit(owner, me, false, me.getUsername());
         }
         end(row, TeamMemberStatus.LEFT, me.getUsername());
         jobDriverRequestRepository.cancelPendingOfPair(row.getOwnerUserId(), me.getUserId(), LocalDateTime.now(clock),
@@ -374,6 +383,7 @@ public class TeamService {
                 .username(user.getUsername())
                 .displayName(name.isEmpty() ? user.getUsername() : name)
                 .pictureUrl(user.getPictureUrl())
+                .frameLevel(ProfileFrame.of(user.getFinishedJobCount()))
                 .build();
     }
 

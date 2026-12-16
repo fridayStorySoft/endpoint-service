@@ -46,6 +46,10 @@ public class Notification {
     @Column(name = "job_id")
     private Long jobId;
 
+    // related customer post — the bell opens it (alter-add-flow-gap-fixes.sql)
+    @Column(name = "post_id")
+    private Long postId;
+
     @Column(name = "target_date")
     private LocalDate targetDate;
 

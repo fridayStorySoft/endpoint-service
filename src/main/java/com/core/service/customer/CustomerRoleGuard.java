@@ -62,6 +62,12 @@ public class CustomerRoleGuard implements HandlerInterceptor {
             return true;
         }
         String method = request.getMethod();
+        if (path.equals(CORE_API + "reports")) {
+            return "POST".equals(method);  // report a delivery problem / comment / review (flow-gap fix 2026-12-12)
+        }
+        if (path.equals(CORE_API + "profile/me/reviews")) {
+            return "GET".equals(method);   // my received reviews (docs/task/enhanment/review/design.md)
+        }
         return path.equals(CORE_API + "profile/me") && ("GET".equals(method) || "PUT".equals(method));
     }
 }

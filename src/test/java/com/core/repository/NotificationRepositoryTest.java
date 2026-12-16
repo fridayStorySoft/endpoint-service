@@ -41,7 +41,7 @@ class NotificationRepositoryTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    @EntityScan(basePackageClasses = Order.class)
+    @EntityScan(basePackageClasses = {Order.class, com.authen.entity.User.class})
     @EnableJpaRepositories(basePackageClasses = NotificationRepository.class)
     static class JpaSliceConfig {
     }
@@ -63,7 +63,7 @@ class NotificationRepositoryTest {
 
     private int insertReminder(DeliveryJob job, LocalDate targetDate) {
         return notificationRepository.insertIgnore("somchai", NotificationType.JOB_DUE_TOMORROW, "t", "m",
-                job.getJobId(), targetDate, "JOB_DUE_TOMORROW:" + job.getJobId() + ":" + targetDate, NOW, null);
+                job.getJobId(), null, targetDate, "JOB_DUE_TOMORROW:" + job.getJobId() + ":" + targetDate, NOW, null);
     }
 
     private List<String> remainingJobCodes(DeliveryJob... jobs) {
@@ -115,6 +115,9 @@ class NotificationRepositoryTest {
         //GIVEN — job of somchai now driven by driver2 (id 4); driver1 (id 3) was replaced
         em.getEntityManager().createNativeQuery(
                 "create table if not exists users (user_id integer primary key, username varchar(50))").executeUpdate();
+        // the slice maps User too (CustomerPostRepository joins it): these rows only need id + username
+        em.getEntityManager().createNativeQuery(
+                "alter table users alter column role_id drop not null, alter column password_hash drop not null").executeUpdate();
         em.getEntityManager().createNativeQuery(
                 "insert into users (user_id, username) values (3, 'driver1'), (4, 'driver2')").executeUpdate();
         DeliveryJob job = em.persist(DeliveryJob.builder().jobCode("J").deliveryStatus("NEW").status("A")
@@ -123,7 +126,7 @@ class NotificationRepositoryTest {
         String key = "JOB_DUE_TOMORROW:" + job.getJobId() + ":" + TOMORROW;
         for (String recipient : List.of("somchai", "driver1", "driver2")) {
             notificationRepository.insertIgnore(recipient, NotificationType.JOB_DUE_TOMORROW, "t", "m",
-                    job.getJobId(), TOMORROW, key, NOW, null);
+                    job.getJobId(), null, TOMORROW, key, NOW, null);
         }
 
         //WHEN

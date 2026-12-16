@@ -77,6 +77,7 @@ public class NotificationService {
                 .title(notification.getTitle())
                 .message(notification.getMessage())
                 .jobId(notification.getJobId())
+                .postId(notification.getPostId())
                 .targetDate(notification.getTargetDate())
                 .read(notification.getReadAt() != null)
                 .readAt(notification.getReadAt())

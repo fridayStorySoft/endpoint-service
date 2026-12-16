@@ -25,7 +25,9 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -124,6 +126,72 @@ class ProfileServiceTest {
     }
 
     // ---- update contact ----
+
+    @Test
+    void should_save_vehicle_plate_when_owner_has_no_profile_row() {
+        //GIVEN
+        loggedIn(1, "owner", "USER_VIP_0");
+        var update = ProfileUpdateRequest.builder().vehiclePlate("  กข 1234 สกลนคร  ").build();
+
+        //WHEN
+        ProfileResponse result = profileService.updateMyProfile("owner", update);
+
+        //THEN
+        var saved = ArgumentCaptor.forClass(UserProfile.class);
+        verify(userProfileRepository).save(saved.capture());
+        assertThat(saved.getValue().getVehiclePlate()).isEqualTo("กข 1234 สกลนคร");
+        assertThat(result.getVehiclePlate()).isEqualTo("กข 1234 สกลนคร");
+    }
+
+    @Test
+    void should_keep_vehicle_plate_when_existing_client_omits_it() {
+        //GIVEN
+        loggedIn(1, "owner", "USER_VIP_0");
+        UserProfile profile = UserProfile.builder().userId(1).vehiclePlate("กข 1234 สกลนคร").build();
+        when(userProfileRepository.findById(1)).thenReturn(Optional.of(profile));
+
+        //WHEN
+        ProfileResponse result = profileService.updateMyProfile("owner", ProfileUpdateRequest.builder().build());
+
+        //THEN
+        verify(userProfileRepository).save(profile);
+        assertThat(result.getVehiclePlate()).isEqualTo("กข 1234 สกลนคร");
+    }
+
+    @Test
+    void should_reject_vehicle_plate_when_customer_updates_profile() {
+        //GIVEN
+        loggedIn(1, "customer", "CUSTOMER");
+        var update = ProfileUpdateRequest.builder().vehiclePlate("กข 1234 สกลนคร").build();
+
+        //WHEN
+        var result = assertThatThrownBy(() -> profileService.updateMyProfile("customer", update));
+
+        //THEN
+        result.isInstanceOf(PermissionDeniedException.class).hasMessage(ProfileService.VEHICLE_PLATE_OWNER_ONLY);
+        verify(userProfileRepository, never()).save(any());
+    }
+
+    @Test
+    void should_return_formatted_address_and_vehicle_plate_when_carrier_has_profile() {
+        //GIVEN
+        Role ownerRole = new Role();
+        ownerRole.setRoleName("USER_VIP_0");
+        User carrier = new User();
+        carrier.setUserId(1);
+        carrier.setRole(ownerRole);
+        UserProfile profile = UserProfile.builder().userId(1).addressLine("45 ถ.สุขเกษม")
+                .subdistrictCode("470101").vehiclePlate("กข 1234 สกลนคร").build();
+        when(userProfileRepository.findAllById(List.of(1))).thenReturn(List.of(profile));
+        when(masterDataService.findBySubdistricts(Set.of("470101"))).thenReturn(Map.of("470101", THATCHOENGCHUM));
+
+        //WHEN
+        var result = profileService.carrierDetailsOf(List.of(carrier));
+
+        //THEN
+        assertThat(result.get(1).addressText()).isEqualTo("45 ถ.สุขเกษม ต.ธาตุเชิงชุม อ.เมืองสกลนคร จ.สกลนคร");
+        assertThat(result.get(1).vehiclePlate()).isEqualTo("กข 1234 สกลนคร");
+    }
 
     @Test
     void should_storeDigitsAndDeriveDistrictProvince_when_driverSavesFullAddress() {

@@ -43,6 +43,7 @@ public class NotificationPublisher {
                 draft.getTitle(),
                 draft.getMessage(),
                 draft.getJobId(),
+                draft.getPostId(),
                 draft.getTargetDate(),
                 draft.getDedupeKey(),
                 LocalDateTime.now(clock),
@@ -54,7 +55,7 @@ public class NotificationPublisher {
     }
 
     /**
-     * Sends the same notification to every active user of an audience ({@code ALL} / {@code OWNER} / {@code DRIVER})
+     * Sends the same notification to every active user of an audience ({@code ALL} / {@code OWNER} / {@code DRIVER} / {@code CUSTOMER})
      * in one statement; recipients who already have the dedupe key are skipped.
      *
      * @param sendLine copy to LINE too (per announcement, not by {@code line.messaging.types})
@@ -64,7 +65,7 @@ public class NotificationPublisher {
     public int publishToAudience(String audience, String type, String title, String message, String dedupeKey,
                                  boolean sendLine) {
         String lineStatus = sendLine && lineMessagingProperties.isEnabled() ? LINE_PENDING : null;
-        int created = notificationRepository.insertForAudience(audience, AccountRole.DRIVER, type, title, message,
+        int created = notificationRepository.insertForAudience(audience, AccountRole.DRIVER, AccountRole.CUSTOMER, AccountRole.ADMIN, type, title, message,
                 dedupeKey, LocalDateTime.now(clock), lineStatus);
         if (created > 0 && lineStatus != null) {
             eventPublisher.publishEvent(new LinePendingEvent());

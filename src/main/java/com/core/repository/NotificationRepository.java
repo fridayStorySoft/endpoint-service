@@ -34,22 +34,24 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
      */
     @Modifying
     @Query(value = "insert into notifications (notification_id, recipient_username, notification_type, title, message, "
-            + "job_id, target_date, dedupe_key, created_at, line_status, line_attempts) "
+            + "job_id, post_id, target_date, dedupe_key, created_at, line_status, line_attempts) "
             + "values (nextval('notifications_notification_id_seq'), :recipient, :type, :title, :message, :jobId, "
-            + ":targetDate, :dedupeKey, :createdAt, :lineStatus, 0) "
+            + ":postId, :targetDate, :dedupeKey, :createdAt, :lineStatus, 0) "
             + "on conflict (recipient_username, dedupe_key) do nothing", nativeQuery = true)
     int insertIgnore(@Param("recipient") String recipient,
                      @Param("type") String type,
                      @Param("title") String title,
                      @Param("message") String message,
                      @Param("jobId") Long jobId,
+                     @Param("postId") Long postId,
                      @Param("targetDate") LocalDate targetDate,
                      @Param("dedupeKey") String dedupeKey,
                      @Param("createdAt") LocalDateTime createdAt,
                      @Param("lineStatus") String lineStatus);
 
     /**
-     * สร้างแจ้งเตือนเดียวกันให้ผู้ใช้ทุกคนในกลุ่ม (ALL / OWNER = ทุก role ยกเว้น DRIVER / DRIVER) ที่ยังใช้งานอยู่
+     * สร้างแจ้งเตือนเดียวกันให้ผู้ใช้ทุกคนในกลุ่มที่ยังใช้งานอยู่ — ALL = ทุก role ยกเว้น ADMIN · OWNER = เจ้าของ
+     * (ไม่รวม DRIVER / CUSTOMER / ADMIN — แก้ 2026-12-12 เดิมลูกค้าได้ประกาศของเจ้าของด้วย) · DRIVER · CUSTOMER
      * ด้วย SQL เดียว · คนที่มี dedupe key นี้แล้วถูกข้าม · คืนจำนวนแถวที่สร้าง
      */
     @Modifying
@@ -58,13 +60,16 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
             + "select nextval('notifications_notification_id_seq'), u.username, :type, :title, :message, :dedupeKey, "
             + ":createdAt, :lineStatus, 0 "
             + "from users u join roles r on r.role_id = u.role_id "
-            + "where u.is_active is not false "
+            + "where u.is_active is not false and u.deleted_at is null and r.role_name <> :adminRole "
             + "and (:audience = 'ALL' "
             + "  or (:audience = 'DRIVER' and r.role_name = :driverRole) "
-            + "  or (:audience = 'OWNER' and r.role_name <> :driverRole)) "
+            + "  or (:audience = 'CUSTOMER' and r.role_name = :customerRole) "
+            + "  or (:audience = 'OWNER' and r.role_name not in (:driverRole, :customerRole))) "
             + "on conflict (recipient_username, dedupe_key) do nothing", nativeQuery = true)
     int insertForAudience(@Param("audience") String audience,
                           @Param("driverRole") String driverRole,
+                          @Param("customerRole") String customerRole,
+                          @Param("adminRole") String adminRole,
                           @Param("type") String type,
                           @Param("title") String title,
                           @Param("message") String message,
@@ -110,6 +115,18 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
             + "  where j.job_id = n.job_id and d.username = n.recipient_username)",
             nativeQuery = true)
     int deleteRemindersOfFormerDrivers(@Param("type") String type);
+
+    /** ถอนแจ้งเตือนชนิดนี้ของโพสนี้ที่ผู้รับยังไม่อ่าน — ใช้ให้เหลือรายการล่าสุดรายการเดียว (เช่น คอมเมนต์ใหม่) */
+    @Modifying
+    @Query("delete from Notification n where n.recipientUsername = :recipient and n.notificationType = :type "
+            + "and n.postId = :postId and n.readAt is null")
+    int deleteUnreadForPost(@Param("recipient") String recipient, @Param("type") String type, @Param("postId") Long postId);
+
+    /** ถอนแจ้งเตือนที่ยังไม่อ่าน ตาม dedupe key (เช่น คำเชิญเข้าทีมที่เจ้าของถอนแล้ว) */
+    @Modifying
+    @Query("delete from Notification n where n.recipientUsername = :recipient and n.dedupeKey = :dedupeKey "
+            + "and n.readAt is null")
+    int deleteUnreadByDedupeKey(@Param("recipient") String recipient, @Param("dedupeKey") String dedupeKey);
 
     /** แจ้งเตือนที่รอส่ง LINE — เก่าก่อน (design lineNotify §6.3) */
     @Query("select n from Notification n where n.lineStatus = 'PENDING' order by n.createdAt, n.notificationId")

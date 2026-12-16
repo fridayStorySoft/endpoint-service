@@ -1,6 +1,7 @@
 package com.core.controller;
 
 import com.common.dto.ApiResponse;
+import com.core.dto.customer.CustomerPostCommentActivity;
 import com.core.dto.customer.CustomerPostCommentRequest;
 import com.core.dto.customer.CustomerPostCommentResponse;
 import com.core.dto.customer.CustomerPostRequest;
@@ -34,11 +35,19 @@ public class CustomerPostController {
     private final SecurityService securityService;
 
     @Operation(summary = "My posts", description = "CUSTOMER: every own post, newest first")
-    @GetMapping("/mine")
+    @GetMapping(value = "/mine", params = "!activity")
     public ResponseEntity<ApiResponse<List<CustomerPostResponse>>> listMine(
             @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader) {
         String username = securityService.extractUsernameFromToken(authHeader);
         return ResponseEntity.ok(ApiResponse.success(customerPostService.listMine(username)));
+    }
+
+    @Operation(summary = "Latest comment activity on my posts", description = "CUSTOMER: excludes own and deleted comments")
+    @GetMapping(value = "/mine", params = "activity")
+    public ResponseEntity<ApiResponse<List<CustomerPostCommentActivity>>> listActivity(
+            @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader) {
+        String username = securityService.extractUsernameFromToken(authHeader);
+        return ResponseEntity.ok(ApiResponse.success(commentService.listActivity(username)));
     }
 
     @Operation(summary = "One of my posts", description = "CUSTOMER: someone else's post = 404")

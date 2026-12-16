@@ -11,6 +11,9 @@ public final class CustomerPostOptions {
     public static final String VEHICLE_ANY = "ANY";
     public static final Set<String> VEHICLE_SIZES = Set.of("MOTORCYCLE", "PICKUP", "TRUCK", VEHICLE_ANY);
 
+    public static final Set<String> ITEM_CATEGORIES = Set.of(
+            "SACK", "FOOD", "APPLIANCE", "HARDWARE", "DOCUMENT", "APPAREL", "PLANT", "PARCEL");
+
     // ช่วงเวลา — เช้า 06–12 / บ่าย 12–17 / เย็น 17–20 / ANY = เวลาไหนก็ได้ (ค่าเริ่มต้น)
     public static final String TIME_ANY = "ANY";
     public static final Set<String> TIME_WINDOWS = Set.of("MORNING", "AFTERNOON", "EVENING", TIME_ANY);

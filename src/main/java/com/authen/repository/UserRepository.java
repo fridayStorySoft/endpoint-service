@@ -26,6 +26,15 @@ public interface UserRepository extends JpaRepository<User, Integer> {
 
     List<User> findByUsernameIn(Collection<String> usernames);
 
+    @Query("""
+            select u from User u join fetch u.role r where u.isActive = true and u.deletedAt is null
+            and r.roleName not in :excludedRoles
+            and (lower(u.username) like :pattern escape '!'
+                or lower(concat(coalesce(u.firstName, ''), ' ', coalesce(u.lastName, ''))) like :pattern escape '!')
+            order by u.firstName, u.lastName, u.userId
+            """)
+    List<User> searchActiveCarriers(@Param("pattern") String pattern, @Param("excludedRoles") Collection<String> excludedRoles, Pageable pageable);
+
     /**
      * Admin user list (admin.md US-ADM-01): not deleted, username or name contains {@code pattern}
      * (lower-case "%text%", "%" = all), by username.

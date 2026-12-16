@@ -30,8 +30,12 @@ public class TeamUserSummary {
             example = "https://profile.line-scdn.net/0h...")
     private String pictureUrl;
 
+    @Schema(description = "Profile frame by finished work: BRONZE 0–4 · SILVER 5–19 · GOLD 20+ (ProfileFrame)",
+            example = "SILVER")
+    private String frameLevel;
+
     /** Without a picture (users that have not linked LINE). */
     public TeamUserSummary(Integer userId, String username, String displayName, String phone) {
-        this(userId, username, displayName, phone, null);
+        this(userId, username, displayName, phone, null, null);
     }
 }

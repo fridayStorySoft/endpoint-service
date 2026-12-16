@@ -28,6 +28,9 @@ public class UserProfile {
     @Column(name = "address_line", length = 255)
     private String addressLine;
 
+    @Column(name = "vehicle_plate", length = 40)
+    private String vehiclePlate;
+
     @Column(name = "subdistrict_code", length = 10)
     private String subdistrictCode;
 

@@ -5,6 +5,8 @@ import com.core.dto.AvailabilityRequest;
 import com.core.dto.ProfileResponse;
 import com.core.dto.ProfileUpdateRequest;
 import com.core.service.profile.ProfileService;
+import com.core.service.review.ReviewService;
+import com.core.dto.review.ReviewDtos.ReviewPage;
 import com.core.service.security.SecurityService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -25,6 +27,18 @@ public class ProfileController {
 
     private final ProfileService profileService;
     private final SecurityService securityService;
+    private final ReviewService reviewService;
+
+    @Operation(summary = "My received reviews",
+            description = "Stars and reviews others gave me in my current role (customer / owner / driver), newest first, "
+                    + "10 per page, with what each review was about. ADMIN = empty.")
+    @GetMapping("/me/reviews")
+    public ResponseEntity<ApiResponse<ReviewPage>> getMyReviews(
+            @Parameter(hidden = true) @RequestHeader("Authorization") String authHeader,
+            @RequestParam(defaultValue = "0") int page) {
+        String username = securityService.extractUsernameFromToken(authHeader);
+        return ResponseEntity.ok(ApiResponse.success(reviewService.received(username, page)));
+    }
 
     @Operation(summary = "Get my profile",
             description = "Name, phone, home address; availability + delivering for a DRIVER account")
